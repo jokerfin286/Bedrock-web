@@ -70,7 +70,19 @@ const lex=rows=>rows.map(([name,terms])=>({name,terms:terms.split(' ').map(s=>s.
 const C=lex(concepts), T=lex(themes);
 function matches(term,token){return term===token||(term.length>=4&&token.startsWith(term));}
 function words(note){return toks(String(note.title||'')+' '+String(note.body||'').replace(/https?:\/\/[^\s]+/g,' '))}
-function classify(tokens,rows){const out=new Map();for(const {name,terms} of rows){let hit=new Set();for(const t of tokens){for(const x of terms)if(matches(x,t)){hit.add(x);break}}if(hit.size)out.set(name,hit.size);}return out}
+const lexIndex=new WeakMap();
+function classify(tokens,rows){
+ let data=lexIndex.get(rows);if(!data){let exact=new Map(),prefix=new Map();for(const {name,terms} of rows)for(const term of terms){let map=term.length<4?exact:prefix;if(!map.has(term))map.set(term,[]);map.get(term).push(name)}data={exact,prefix};lexIndex.set(rows,data)}
+ const hits=new Map();
+ for(const token of new Set(tokens)){
+  // Match the same first configured term per group as original, even for nested prefixes.
+  const possible=new Map();const add=(term,names)=>{for(const name of names||[])if(!possible.has(name))possible.set(name,term)};
+  add(token,data.exact.get(token));
+  for(let i=4;i<=token.length;i++){const term=token.slice(0,i);add(term,data.prefix.get(term))}
+  for(const [name,term] of possible){if(!hits.has(name))hits.set(name,new Set());hits.get(name).add(term)}
+ }
+ return new Map([...hits].map(([k,v])=>[k,v.size]));
+}
 const cache=new WeakMap();
 function profile(note){const prev=cache.get(note);if(prev&&prev.title===note.title&&prev.body===note.body)return prev.value;const text=words(note),heading=toks(note.title);const c=classify(text,C),t=classify(text,T);for(const [k,v] of classify(heading,C))c.set(k,(c.get(k)||0)+v*2);for(const [k,v] of classify(heading,T))t.set(k,(t.get(k)||0)+v*2);const value={concepts:c,themes:t,tokens:new Set(text)};cache.set(note,{title:note.title,body:note.body,value});return value;}
 function category(p){const rank=[...p.themes].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'ru'));return rank[0]&&rank[0][1]>=2&&(!rank[1]||rank[0][1]>rank[1][1])?rank[0][0]:null}
@@ -89,6 +101,8 @@ function search(query,notes,edges=[]){
   if(!hits&&!sem.strong&&sem.concepts.length===0)score=0;
   if(score)scores.set(n.id,{id:n.id,score,reason:hits?'Совпадение текста':sem.concepts.length?'Смысл: '+sem.concepts.slice(0,2).join(', '):'Тема: '+sem.themes.slice(0,2).join(', ')});
  }
+ const neural=root.BedrockNeural?.search(query,notes)||[];
+ for(const item of neural){const prev=scores.get(item.id);if(!prev)scores.set(item.id,item);else scores.set(item.id,{...prev,score:prev.score+item.score*.5,reason:prev.reason+' · '+item.reason})}
  const seed=new Map(scores);
  for(const e of edges){for(const [a,b] of [[e.a,e.b],[e.b,e.a]])if(seed.has(a)&&seed.get(a).score>=15&&!seed.has(b)){const score=Math.min(12,seed.get(a).score*.2);if(!scores.has(b)||scores.get(b).score<score)scores.set(b,{id:b,score,reason:'Связанные заметки'});}}
  return [...scores.values()].sort((a,b)=>b.score-a.score);

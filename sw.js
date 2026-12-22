@@ -1,6 +1,6 @@
 /* Bedrock public offline shell. Change VERSION whenever release assets change. */
 'use strict';
-const VERSION='2.0.1';
+const VERSION='2.4.1';
 const ROOT=new URL(self.registration.scope);
 const PREFIX='bedrock-web:'+ROOT.pathname+':';
 const CACHE=PREFIX+VERSION;
@@ -43,6 +43,6 @@ self.addEventListener('fetch',event=>{
   if(req.mode==='navigate'&&(u.pathname===ROOT.pathname||u.pathname===new URL(shell).pathname)){
     event.respondWith((async()=>{const cache=await caches.open(CACHE);try{const response=await fetch(req,{cache:'no-cache'});if(response.ok)return response}catch{}return await cache.match(shell)||new Response('Bedrock offline',{status:503})})());
   }else if(isAppAsset(u.href)){
-    event.respondWith((async()=>{const cache=await caches.open(CACHE);return await cache.match(req)||fetch(req)})());
+    event.respondWith((async()=>{const cache=await caches.open(CACHE);const hit=await cache.match(req);if(hit)return hit;const r=await fetch(req);if(r.ok&&!r.redirected&&['semantic-worker.js','transformers-2.17.2.min.js'].some(n=>u.pathname===new URL(n,ROOT).pathname)&&!u.search)await cache.put(req,r.clone());return r})());
   }
 });

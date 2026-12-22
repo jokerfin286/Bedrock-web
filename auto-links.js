@@ -26,27 +26,34 @@ function infer(notes,ignored=[]){
   const x={n,heading,terms,full,titlePhrase,i:items.length};items.push(x);
   for(const t of terms.keys()){if(!index.has(t))index.set(t,[]);index.get(t).push(x.i)}
  }
- const scores=new Map();
- function row(i,j){const k=i<j?i+','+j:j+','+i;if(!scores.has(k))scores.set(k,{a:items[Math.min(i,j)],b:items[Math.max(i,j)],common:[],exact:null});return scores.get(k)}
+ const scores=new Map(), large=items.length>400, pairDegree=new Uint16Array(items.length);
+ function row(i,j){const k=i<j?i+','+j:j+','+i;const old=scores.get(k);if(old)return old;if(large&&(pairDegree[i]>=48||pairDegree[j]>=48))return null;const fresh={a:items[Math.min(i,j)],b:items[Math.max(i,j)],common:[],exact:null};scores.set(k,fresh);pairDegree[i]++;pairDegree[j]++;return fresh}
  for(const [term,refs] of index){
   if(refs.length<2||refs.length>Math.max(4,Math.min(45,Math.ceil(items.length*.65))))continue;
   const idf=Math.log(1+items.length/refs.length);
   for(let i=0;i<refs.length;i++)for(let j=i+1;j<refs.length;j++){let a=items[refs[i]],b=items[refs[j]];let title=+a.heading.has(term)+ +b.heading.has(term);
-   row(a.i,b.i).common.push({word:a.terms.get(term),title,score:idf*(title===2?2.45:title===1?1.9:1)});
+   row(a.i,b.i)?.common.push({word:a.terms.get(term),title,score:idf*(title===2?2.45:title===1?1.9:1)});
   }
  }
  for(const source of items){
   if(!source.titlePhrase)continue;
   const matches=[...source.heading.keys()].map(k=>index.get(k)||[]).sort((a,b)=>a.length-b.length)[0]||[];
-  if(source.heading.size===1&&matches.length>Math.max(5,Math.min(24,Math.ceil(items.length*.55))))continue;
+  if(matches.length>128||(source.heading.size===1&&matches.length>Math.max(5,Math.min(24,Math.ceil(items.length*.55)))))continue;
   for(const j of matches){if(j===source.i)continue;const target=items[j];if(target.full.includes(source.titlePhrase)){
-    const r=row(source.i,j);if(!r.exact||r.exact.length<source.n.title.length)r.exact=source.n.title;
+    const r=row(source.i,j);if(r&&(!r.exact||r.exact.length<source.n.title.length))r.exact=source.n.title;
   }}
  }
  if(semantic){
   const profiles=items.map(x=>semantic.profile(x.n)), keys=new Map();
   for(let i=0;i<profiles.length;i++)for(const key of [...profiles[i].concepts.keys(), ...profiles[i].themes.keys()]){if(!keys.has(key))keys.set(key,[]);keys.get(key).push(i)}
-  for(const refs of keys.values()){if(refs.length>Math.max(30,Math.ceil(items.length*.65)))continue;for(let i=0;i<refs.length;i++)for(let j=i+1;j<refs.length;j++){let a=refs[i],b=refs[j];const sem=semantic.related(profiles[a],profiles[b]);if(sem.strong)row(a,b).sem=sem;}}
+  for(const refs of keys.values()){
+    const limit=items.length>400?72:Math.max(30,Math.ceil(items.length*.65));
+    if(refs.length>limit){if(items.length>400){ // Narrow candidates to those sharing a rare lexical clue.
+      // Existing lexical candidate pairs evaluated below; don't cross all common-theme references.
+    }continue}
+    for(let i=0;i<refs.length;i++)for(let j=i+1;j<refs.length;j++){let a=refs[i],b=refs[j];const sem=semantic.related(profiles[a],profiles[b]);if(sem.strong){const r=row(a,b);if(r)r.sem=sem;}}
+  }
+  if(items.length>400)for(const r of scores.values()){if(r.sem)continue;const sem=semantic.related(profiles[r.a.i],profiles[r.b.i]);if(sem.strong)r.sem=sem;}
  }
  const output=[];
  for(const r of scores.values()){
@@ -58,6 +65,8 @@ function infer(notes,ignored=[]){
   if(!r.exact&&!related&&!r.sem)continue;
   output.push({a,b,k,score:(r.exact?20:0)+strength+(r.sem?.score||0),reason:r.exact?'Упоминание названия: '+r.exact:related?'Общие слова: '+top.slice(0,3).map(t=>t.word).join(', '):'Смысл: '+[...r.sem.concepts,...r.sem.themes].slice(0,3).join(', ')});
  }
+ const neural=(root.BedrockNeural?.edges(notes,ignored)||[]).filter(e=>!reject.has(e.k)&&!manual.has(e.k));
+ const existing=new Map(output.map(e=>[e.k,e]));for(const e of neural){const prev=existing.get(e.k);if(prev){prev.score+=e.score;prev.reason+=' · '+e.reason}else output.push(e)}
  output.sort((a,b)=>b.score-a.score||a.k.localeCompare(b.k));const count=new Map();
  return output.filter(x=>{const a=count.get(x.a)||0,b=count.get(x.b)||0;if(a>=6||b>=6)return false;count.set(x.a,a+1);count.set(x.b,b+1);return true});
 }
