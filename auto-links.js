@@ -1,0 +1,62 @@
+/* Content-derived links. Never writes notes or uses the network. */
+(function(root){
+const stop=new Set('это как для что где или если уже еще есть весь все так тут там вот про при над под без был была были быть будет будут после перед между можно надо нужно себя свой свои наш моя мои тебя тебя этих этот этих этих здесь текст заметка заметки название связь связи общий общая новое новые проект проекты работа работой итог итоги данные пункт пример вариант глава раздел формат шаг этап который которая которые такое просто только также того чем сам самой why when what where the and for with from are was were have has this that then your not all can note notes title project work will into about'.split(' '));
+const raw=s=>(String(s||'').toLocaleLowerCase('ru').replace(/ё/g,'е').match(/[\p{L}\d]+/gu)||[]);
+function stem(w){
+ if(/^[а-я]{5,}$/u.test(w)){
+  let m=w.match(/(иями|ями|ами|иями|ого|ему|ому|ыми|ими|ая|яя|ое|ее|ые|ие|ую|юю|ой|ей|ий|ый|ым|им|ых|их|ам|ям|ах|ях|ов|ев|ам|ем|ом|а|я|ы|и|у|ю|е|о|ь)$/u);
+  if(m&&w.length-m[0].length>=4)return w.slice(0,-m[0].length);
+ }
+ if(/^[a-z]{6,}$/u.test(w)&&w.endsWith('s')&&!w.endsWith('ss'))return w.slice(0,-1);
+ return w;
+}
+const tidy=s=>String(s||'').replace(/(^|\n)\s*\x60{3,}[^\n]*[\s\S]*?(?:\n\s*\x60{3,}|$)/g,' ').replace(/\[\[[^\]\n]*\]\]/g,' ').replace(/https?:\/\/[^\s)]+/g,' ');
+const tokens=(s,short=new Set())=>raw(s).filter(w=>(w.length>=4||short.has(w))&&/[\p{L}]/u.test(w)&&!stop.has(w)).slice(0,5000);
+const dict=(ts)=>new Map(ts.map(t=>[stem(t),t]));
+const titlekey=s=>String(s||'').trim().toLocaleLowerCase('ru');
+const pair=(a,b)=>a<b?JSON.stringify([a,b]):JSON.stringify([b,a]);
+function infer(notes,ignored=[]){
+ const short=new Set(notes.flatMap(n=>raw(n.title)).filter(w=>w.length===3&&/^[\p{L}]+$/u.test(w)&&!stop.has(w)));
+ const reject=new Set(ignored), byTitle=new Map(notes.map(n=>[titlekey(n.title),n])), items=[], index=new Map(), manual=new Set();
+ for(const n of notes){
+  for(const a of String(n.body||'').matchAll(/\[\[([^\]\n]+)\]\]/g)){const x=byTitle.get(titlekey(a[1].split('|')[0]));if(x&&x.id!==n.id)manual.add(pair(n.id,x.id))}
+  const body=tidy(n.body), heading=dict(tokens(n.title,short)), terms=dict(tokens(n.title+' '+body,short)), full=' '+raw(n.title+' '+body).slice(0,6000).join(' ')+' ', titleRaw=raw(n.title);
+  const titlePhrase=titleRaw.length<=8&&titleRaw.join('').length>=3&&heading.size? ' '+titleRaw.join(' ')+' ':null;
+  const x={n,heading,terms,full,titlePhrase,i:items.length};items.push(x);
+  for(const t of terms.keys()){if(!index.has(t))index.set(t,[]);index.get(t).push(x.i)}
+ }
+ const scores=new Map();
+ function row(i,j){const k=i<j?i+','+j:j+','+i;if(!scores.has(k))scores.set(k,{a:items[Math.min(i,j)],b:items[Math.max(i,j)],common:[],exact:null});return scores.get(k)}
+ for(const [term,refs] of index){
+  if(refs.length<2||refs.length>Math.max(4,Math.min(45,Math.ceil(items.length*.65))))continue;
+  const idf=Math.log(1+items.length/refs.length);
+  for(let i=0;i<refs.length;i++)for(let j=i+1;j<refs.length;j++){let a=items[refs[i]],b=items[refs[j]];let title=+a.heading.has(term)+ +b.heading.has(term);
+   row(a.i,b.i).common.push({word:a.terms.get(term),title,score:idf*(title===2?2.45:title===1?1.9:1)});
+  }
+ }
+ for(const source of items){
+  if(!source.titlePhrase)continue;
+  const matches=[...source.heading.keys()].map(k=>index.get(k)||[]).sort((a,b)=>a.length-b.length)[0]||[];
+  if(source.heading.size===1&&matches.length>Math.max(5,Math.min(24,Math.ceil(items.length*.55))))continue;
+  for(const j of matches){if(j===source.i)continue;const target=items[j];if(target.full.includes(source.titlePhrase)){
+    const r=row(source.i,j);if(!r.exact||r.exact.length<source.n.title.length)r.exact=source.n.title;
+  }}
+ }
+ const output=[];
+ for(const r of scores.values()){
+  const a=r.a.n.id,b=r.b.n.id,k=pair(a,b);
+  if(reject.has(k)||manual.has(k))continue;
+  r.common.sort((x,y)=>y.score-x.score);
+  const top=r.common.slice(0,5), strength=top.reduce((s,t)=>s+t.score,0), grounded=top.some(t=>t.title), strong=top[0];
+  const related=grounded ? (top.length>=2&&strength>=2.6) : (top.length>=3&&strength>=3.0);
+  if(!r.exact&&!related)continue;
+  output.push({a,b,k,score:(r.exact?20:0)+strength,reason:r.exact?'Упоминание названия: '+r.exact:'Общие слова: '+top.slice(0,3).map(t=>t.word).join(', ')});
+ }
+ output.sort((a,b)=>b.score-a.score||a.k.localeCompare(b.k));const count=new Map();
+ return output.filter(x=>{const a=count.get(x.a)||0,b=count.get(x.b)||0;if(a>=6||b>=6)return false;count.set(x.a,a+1);count.set(x.b,b+1);return true});
+}
+const api={infer,pair};
+if(typeof module==='object'&&module.exports)module.exports=api;
+else root.BedrockAuto=api;
+})(typeof globalThis==='object'?globalThis:this);
+
