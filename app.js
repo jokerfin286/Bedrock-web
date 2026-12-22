@@ -23,7 +23,7 @@ const demo=[
 ['Протокол теста','Работа','# Протокол теста\nСреда, версия, ожидаемое поведение и фактический результат.']
 ];
 const samples=()=>({folders:['Хранилище','Проекты','Идеи','Работа'],notes:demo.map(([title,folder,body],i)=>({id:'demo-'+i,title,folder,body})),sample:true});
-let D,storageOK=true;try{const raw=localStorage.getItem(KEY);D=raw?JSON.parse(raw):samples();if(!Array.isArray(D.notes)||!Array.isArray(D.folders))throw Error()}catch{D=samples();storageOK=false}
+let D,storageOK=true;try{const raw=localStorage.getItem(KEY);D=raw?JSON.parse(raw):samples();if(!Array.isArray(D.notes)||!Array.isArray(D.folders))throw Error();if(raw===null)localStorage.setItem(KEY,JSON.stringify(D))}catch{D=samples();storageOK=false}
 let autoCache=null, autoTimer;
 function autoLinks(){return autoCache??=(BedrockAuto.infer(D.notes,Array.isArray(D.autoIgnored)?D.autoIgnored:[]))}
 let current=null,view='graph',editing=true,scope='', collapsed=new Set(),toastTimer;
@@ -43,15 +43,26 @@ function syncNav(){
 }
 mobileQuery.addEventListener?.('change',closeSheets);
 function toast(message){$('toast').hidden=false;$('toast').textContent=message;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3300)}
-function persist(){autoCache=null;try{localStorage.setItem(KEY,JSON.stringify(D));storageOK=true;return true}catch{storageOK=false;toast('Не удалось сохранить в браузере. Экспортируй резервную копию.');return false}}
+function persist(){autoCache=null;try{BedrockHistory.saveLocal(KEY,D);storageOK=true;return true}catch{storageOK=false;toast('Не удалось сохранить в браузере. Экспортируй резервную копию.');return false}}
 function find(title){return D.notes.find(n=>norm(n.title)===norm(title));}
 function color(f){let i=D.folders.indexOf(f);return i<0?'#aaa4b2':C[i%C.length]}
 const byId=id=>D.notes.find(n=>n.id===id);
 function action(label,fn,cls='quiet'){let b=el('button',label);b.type='button';b.className=cls;b.onclick=fn;return b}
 function namedButton(label,icon,fn,cls){let b=action('',fn,cls);b.dataset.icon=icon;b.append(el('span',label));return b}
 function foldersSelect(id,all,sel){const s=$(id);s.replaceChildren();let top=el('option',all?'Все категории':'Без категории');top.value='';s.append(top);for(const f of D.folders){let o=el('option',f);o.value=f;s.append(o)}if([...s.options].some(o=>o.value===sel))s.value=sel}
+function relationships(){const es=[...autoLinks()];for(const n of D.notes)for(const t of links(n.body)){const other=find(t);if(other&&other.id!==n.id)es.push({a:n.id,b:other.id})}return es}
+function suggested(n){return BedrockSemantic.category(BedrockSemantic.profile(n))}
+function themeColor(t){let hash=0;for(const c of t)hash=(Math.imul(hash,31)+c.charCodeAt(0))>>>0;return 'hsl('+hash%360+' 59% 64%)'}
+function categoryAssistant(){closeSheets();const [box,buttons]=modal('Умные категории');box.append(el('p','Темы предлагаются по содержанию и заголовку. Ничего не переместится без твоего подтверждения.'));const choices=[];const groups=new Map();
+ for(const n of D.notes){const name=suggested(n);if(name&&norm(name)!==norm(n.folder||'')){if(!groups.has(name))groups.set(name,[]);groups.get(name).push(n)}}
+ for(const [name,ns] of groups){const block=el('section');block.className='suggestGroup';block.append(el('strong',name+' · '+ns.length));for(const n of ns){const row=el('label');row.className='check';const input=el('input');input.type='checkbox';input.checked=!n.folder;choices.push({input,id:n.id,name});row.append(input,document.createTextNode(n.title+(n.folder?' · '+n.folder:'')));block.append(row)}box.append(block)}
+ if(!choices.length)box.append(el('p','Нет уверенных рекомендаций. Добавьте больше текста в заметки.'));
+ const apply=()=>{let changed=0;for(const {input,id,name} of choices)if(input.checked){const n=byId(id);if(!n)continue;const folder=D.folders.find(f=>norm(f)===norm(name))||name;if(!D.folders.includes(folder))D.folders.push(folder);n.folder=folder;collapsed.delete(folder);changed++}if(!changed){toast('Выбери заметки для перемещения.');return}if(!persist())return;foldersSelect('graphFolder',true,$('graphFolder').value);if(byId(current))foldersSelect('noteFolder',false,byId(current).folder);$('dialog').close();renderFiles();if(view==='graph')draw();else renderBacklinks();toast('Перемещено заметок: '+changed)};
+ buttons.append(action('Отмена',()=>$('dialog').close()),action('Применить выбранное',apply,'primary'));}
+function quickNote(){closeSheets();const date=new Date(), base='Быстрая заметка '+date.toLocaleDateString('ru-RU')+' '+date.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});let title=base,i=2;while(find(title))title=base+' ('+i+++')';const n={id:uid(),title,folder:'',body:''};D.notes.push(n);collapsed.delete('');persist();openNote(n.id,{edit:true});}
 function renderFiles(){
- const q=norm($('search').value), shown=D.notes.filter(n=>!q||norm(n.title+' '+n.body+' '+n.folder).includes(q));$('fileCount').textContent=shown.length;$('files').replaceChildren(); 
+ const q=norm($('search').value), es=q?relationships():[], matches=q?BedrockSemantic.search(q,D.notes,es):[], shown=q?matches.map(m=>byId(m.id)).filter(Boolean):D.notes;$('fileCount').textContent=shown.length;$('files').replaceChildren();
+ if(q){for(const m of matches){const n=byId(m.id);if(!n)continue;const b=namedButton(n.title,'file',()=>openNote(n.id),n.id===current?'file selected':'file');b.classList.add('searchResult');if(m.reason){const reason=el('small',m.reason);reason.className='searchReason';b.append(reason)}$('files').append(b)}if(!shown.length)$('files').append(el('p','Ничего не найдено.'));icons($('files'));return} 
  for(const f of [...D.folders,'']){
  const ns=shown.filter(n=>n.folder===f).sort((a,b)=>a.title.localeCompare(b.title,'ru'));if((q||!f)&&!ns.length)continue;
  const heading=namedButton((collapsed.has(f)&&!q?'▸  ':'▾  ')+(f||'Без категории'),'folder',()=>{if(collapsed.has(f))collapsed.delete(f);else collapsed.add(f);renderFiles()},'folder');heading.setAttribute('aria-expanded',String(!collapsed.has(f)||!!q));const dot=el('i');dot.style.setProperty('--color',color(f));heading.append(dot);$('files').append(heading);
@@ -107,10 +118,16 @@ function newFolder(){const [box,buttons]=modal('Новая категория');
 function uid(){return globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2)}
 function download(name,data,type){let url=URL.createObjectURL(new Blob([data],{type})),a=el('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)}
 function backup(){download('Bedrock-backup.json',JSON.stringify({format:'bedrock-1',folders:D.folders,notes:D.notes},null,2),'application/json')}
+async function restoreHistory(v){
+ const old=D;D={...D,folders:v.folders,notes:v.notes};
+ if(!persist()){D=old;autoCache=null;throw Error('Не удалось сохранить восстановленную версию. Исходные заметки сохранены.')}
+ current=null;scope='';setNoteTab(null);foldersSelect('graphFolder',true,'');renderFiles();setView('graph');
+}
 function help(){closeSheets();const [box,b]=modal('Настройки Bedrock');const th=el('label','Оформление'), sl=el('select');th.className='field';th.append(sl);
  for(const [id,title] of [['system','Как на устройстве'],['light','Светлое'],['dark','Тёмное']]){const opt=el('option',title);opt.value=id;sl.append(opt)}sl.value=theme;sl.onchange=()=>{theme=sl.value;try{localStorage.setItem('bedrock.pages.theme',theme)}catch{}applyTheme()};
  box.append(th,el('p','Заметки хранятся в этом браузере. Чтобы перенести их на другое устройство, экспортируй копию JSON и импортируй её там. На GitHub Pages облачной синхронизации нет.'));
 
+ b.append(action('История версий',()=>BedrockHistory.open({key:KEY,get:()=>D,apply:restoreHistory,cloud:false,modal,action,el,toast,close:()=>$('dialog').close()})));
  b.append(action('Импорт .md / JSON',()=>{$('dialog').close();$('importFiles').click()}),action('Экспорт JSON',backup,'primary'));if(D.autoIgnored?.length)b.prepend(action('Вернуть скрытые автосвязи',()=>{D.autoIgnored=[];persist();$('dialog').close();if(view==='note')renderBacklinks();else draw();toast('Скрытые связи снова доступны.')}));
  const n=byId(current);if(n)b.prepend(action('Скачать заметку .md',()=>download(n.title.replace(/[<>:"/\\|?*]/g,'_')+'.md',n.body,'text/markdown')));if(D.notes.some(n=>n.id.startsWith('demo-')))b.prepend(action('Убрать примеры',()=>{
  const [body,bs]=modal('Убрать примеры?');body.append(el('p','Удалятся демонстрационные заметки, включая правки в них. Твои новые заметки останутся.'));bs.append(action('Отмена',()=>$('dialog').close()), action('Удалить примеры',()=>{D.notes=D.notes.filter(n=>!n.id.startsWith('demo-'));persist();$('dialog').close();if(!byId(current)){current=null;scope='';setNoteTab(null);setView('graph')}renderFiles();if(view==='graph')draw();else renderBacklinks()},'primary'));
@@ -130,7 +147,7 @@ function rename(){const n=byId(current);if(!n)return;let val=$('noteTitle').valu
 let scale=1,tx=0,ty=0,drag=null,draggedAt=0,coords=new Map(), rendered=[], graphMode='', graphSizes='';
 const map=$('map'), world=$('world');
 function model(){
- const items=new Map(D.notes.map(n=>[n.id,{...n,label:n.title,kind:'note',color:color(n.folder)}])), titles=new Map(D.notes.map(n=>[norm(n.title),n])), es=[],seen=new Set();
+ const smart=$('clusterMode').checked, items=new Map(D.notes.map(n=>{const group=smart?(suggested(n)||n.folder||'Без темы'):n.folder;return [n.id,{...n,label:n.title,kind:'note',group,color:smart?themeColor(group):color(n.folder)}]})), titles=new Map(D.notes.map(n=>[norm(n.title),n])), es=[],seen=new Set();
  function connect(a,b){if(a===b)return;const k=[a,b].sort().join('\u0000');if(!seen.has(k)){seen.add(k);es.push([a,b])}}
  for(const n of D.notes){for(const title of links(n.body)){let target=titles.get(norm(title));if(target){connect(n.id,target.id)}else if($('showUnresolved').checked){let id='missing:'+norm(title);if(!items.has(id))items.set(id,{id,label:title,folder:n.folder,kind:'missing',color:'#9a8ba9'});connect(n.id,id)}}
  if($('showTags').checked)for(const tag of tags(n.body)){let id='tag:'+norm(tag);if(!items.has(id))items.set(id,{id,label:'#'+tag,folder:'',kind:'tag',color:'#f0a3dd'});connect(n.id,id)}}
@@ -138,13 +155,13 @@ function model(){
  if($('showAuto').checked)for(const e of autoLinks()){connect(e.a,e.b);inferred.set(e.k,e.reason)}
  const nn=new Map([...items.keys()].map(id=>[id,new Set()]));for(const [a,b] of es){nn.get(a).add(b);nn.get(b).add(a)}
  let vicinity=null;if(scope&&items.has(scope)){vicinity=new Set([scope]);let layer=[scope];for(let i=0;i<Number($('depth').value);i++){let next=[];for(const id of layer)for(const other of nn.get(id))if(!vicinity.has(other)){vicinity.add(other);next.push(other)}layer=next}}
- const q=norm($('graphSearch').value),f=$('graphFolder').value;
- let keep=[...items.values()].filter(n=>(!vicinity||vicinity.has(n.id))&&(!f||n.folder===f)&&(!q||norm(n.label+' '+(n.kind==='note'?tags(n.body).map(s=>'#'+s).join(' '):'')).includes(q))&&($('showUnlinked').checked||nn.get(n.id).size||n.id===scope));
+ const q=norm($('graphSearch').value),f=$('graphFolder').value, found=q?new Set(BedrockSemantic.search(q,D.notes,relationships()).map(x=>x.id)):null;
+ let keep=[...items.values()].filter(n=>(!vicinity||vicinity.has(n.id))&&(!f||n.folder===f)&&(!q||found?.has(n.id)||norm(n.label+' '+(n.kind==='note'?tags(n.body).map(s=>'#'+s).join(' '):'')).includes(q))&&($('showUnlinked').checked||nn.get(n.id).size||n.id===scope));
  const allowed=new Set(keep.map(x=>x.id));return {keep,es:es.filter(([a,b])=>allowed.has(a)&&allowed.has(b)),nn,inferred};
 }
 function positions(keep,es){
- const groups=[...new Set(keep.map(n=>n.folder))], pockets=new Map(), data=[];
- for(const n of keep){if(!pockets.has(n.folder))pockets.set(n.folder,[]);pockets.get(n.folder).push(n)}
+ const groups=[...new Set(keep.map(n=>n.group??n.folder))], pockets=new Map(), data=[];
+ for(const n of keep){const key=n.group??n.folder;if(!pockets.has(key))pockets.set(key,[]);pockets.get(key).push(n)}
  for(const [j,g] of groups.entries()){
   let ns=pockets.get(g), aa=j*2*Math.PI/groups.length-.8, spread=groups.length===1?0:Math.min(500,126+keep.length*4);
   const cx=Math.cos(aa)*spread,cy=Math.sin(aa)*spread*.72;
@@ -166,19 +183,19 @@ function boundsFit(){if(view!=='graph')return;const w=map.clientWidth,h=map.clie
 function draw(){
  if(view!=='graph')return;
  if(scope&&!byId(scope))scope='';
- const {keep,es,nn,inferred}=model();rendered=keep;const sig=JSON.stringify([keep.map(n=>[n.id,n.folder]),es,scope]);if(sig!==graphMode){coords=positions(keep,es);graphMode=sig}
+ const {keep,es,nn,inferred}=model();rendered=keep;const sig=JSON.stringify([keep.map(n=>[n.id,n.folder,n.group]),es,scope]);if(sig!==graphMode){coords=positions(keep,es);graphMode=sig}
  $('edges').replaceChildren();$('nodes').replaceChildren();$('legend').replaceChildren();
  const autos=es.reduce((i,[a,b])=>i+ +inferred.has(BedrockAuto.pair(a,b)),0);
  $('stat').textContent=keep.filter(x=>x.kind==='note').length+' заметок · '+(es.length-autos)+' ручн. · '+autos+' авто'+(scope?' · '+byId(scope).title:'');$('emptyGraph').hidden=!!keep.length;
  $('local').disabled=!byId(current);$('global').classList.toggle('selected',!scope);$('local').classList.toggle('selected',!!scope);$('depthWrap').hidden=!scope;
- for(const f of D.folders.filter(f=>keep.some(n=>n.folder===f&&n.kind==='note'))){let l=el('span'),i=el('i');i.style.setProperty('--color',color(f));l.append(i,document.createTextNode(f));$('legend').append(l)}
+ for(const f of new Set(keep.filter(n=>n.kind==='note').map(n=>n.group??n.folder))){let l=el('span'),i=el('i');i.style.setProperty('--color',keep.find(n=>(n.group??n.folder)===f&&n.kind==='note').color);l.append(i,document.createTextNode(f||'Без категории'));$('legend').append(l)}
  if(autos){const l=el('span'),i=el('i');i.className='autoLegend';l.append(i,document.createTextNode('Автосвязь'));$('legend').append(l)}
  const nodeEls=new Map(), edgeEls=[], labelBoxes=[];
  for(const [a,b] of es){const p=coords.get(a),q=coords.get(b),line=svg('line',{x1:p.x,y1:p.y,x2:q.x,y2:q.y,class:'edge'});const reason=inferred.get(BedrockAuto.pair(a,b));if(reason){const tt=svg('title',{});tt.textContent=reason;line.classList.add('autoEdge');line.append(tt)}edgeEls.push([a,b,line]);$('edges').append(line)}
  for(const n of keep){let p=coords.get(n.id),r=Math.min(15,5.5+Math.sqrt(nn.get(n.id).size)*2.5)+(n.id===scope?2:0);
- let g=svg('g',{class:'node',transform:'translate('+p.x+' '+p.y+')',tabindex:'0',role:'button','aria-label':n.label}),h=svg('circle',{r:r+6,fill:n.color,class:'halo'}),c=svg('circle',{r,fill:n.kind==='missing'?'#27202f':n.color,stroke:n.color,'stroke-width':n.kind==='missing'?2:1,'stroke-dasharray':n.kind==='missing'?'3 3':'none'}),t=svg('text',{x:0,y:r+15});t.textContent=n.label.length>26?n.label.slice(0,24)+'…':n.label;
+ let g=svg('g',{class:'node'+(n.kind==='note'&&nn.get(n.id).size>=Math.max(3,Math.ceil(es.length/Math.max(keep.length,1)*2))?' hubNode':''),transform:'translate('+p.x+' '+p.y+')',tabindex:'0',role:'button','aria-label':n.label}),h=svg('circle',{r:r+6,fill:n.color,class:'halo'}),c=svg('circle',{r,fill:n.kind==='missing'?'#27202f':n.color,stroke:n.color,'stroke-width':n.kind==='missing'?2:1,'stroke-dasharray':n.kind==='missing'?'3 3':'none'}),t=svg('text',{x:0,y:r+15});t.textContent=n.label.length>26?n.label.slice(0,24)+'…':n.label;
  const half=t.textContent.length*(mobile()?4.15:3.65)+3;for(const y of [r+15,-r-9,r+30,-r-24,r+44]){const box=[p.x-half,p.y+y-12,p.x+half,p.y+y+4];if(labelBoxes.some(b=>box[0]<b[2]&&b[0]<box[2]&&box[1]<b[3]&&b[1]<box[3])&&y!==r+44)continue;labelBoxes.push(box);t.setAttribute('y',y);break;}
- const details=svg('title',{});details.textContent=n.label;
+ const details=svg('title',{});details.textContent=n.label+' · связей: '+nn.get(n.id).size;
  const go=()=>{if(n.kind==='note')openNote(n.id);else if(n.kind==='missing')newNote(n.label);else{$('graphSearch').value=n.label;draw()}};
  const hover=on=>{for(const [id,e] of nodeEls)e.classList.toggle('dim',on&&n.id!==id&&!nn.get(n.id).has(id));for(const [a,b,e] of edgeEls)e.classList.toggle('dim',on&&a!==n.id&&b!==n.id)};
  g.onclick=()=>{if(Date.now()-draggedAt>420)go()};g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}};g.onmouseenter=()=>hover(true);g.onmouseleave=()=>hover(false);g.onfocus=()=>hover(true);g.onblur=()=>hover(false);
@@ -222,8 +239,8 @@ const searchFocus=()=>{filesOpen(true);$('search').focus();$('search').select()}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('dialog').open&&mobile())closeSheets();if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!$('dialog').open){e.preventDefault();searchFocus()}});
 $('graphTab').onclick=$('navGraph').onclick=()=>{closeSheets();setView('graph')};$('noteTab').onclick=()=>{if(current)setView('note')};
 $('global').onclick=()=>{scope='';draw()};$('local').onclick=$('localGo').onclick=()=>{if(current){scope=current;$('graphSearch').value='';$('graphFolder').value='';setView('graph')}};
-$('add').onclick=$('phoneNew').onclick=()=>{closeSheets();newNote()};$('addFolder').onclick=newFolder;$('help').onclick=help;$('modalX').onclick=()=>$('dialog').close();
-$('search').oninput=renderFiles;$('graphSearch').oninput=draw;for(const id of ['graphFolder','showTags','showUnlinked','showUnresolved','depth'])$(id).onchange=draw;$('showAuto').checked=D.showAuto!==false;$('showAuto').onchange=()=>{D.showAuto=$('showAuto').checked;persist();draw()};
+$('add').onclick=()=>{closeSheets();newNote()};$('phoneNew').onclick=quickNote;$('categoryAssistant').onclick=categoryAssistant;$('addFolder').onclick=newFolder;$('help').onclick=help;$('modalX').onclick=()=>$('dialog').close();
+$('search').oninput=renderFiles;$('graphSearch').oninput=draw;for(const id of ['graphFolder','showTags','showUnlinked','showUnresolved','depth','clusterMode'])$(id).onchange=draw;$('showAuto').checked=D.showAuto!==false;$('showAuto').onchange=()=>{D.showAuto=$('showAuto').checked;persist();draw()};
 $('noteTitle').onchange=rename;$('noteTitle').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}};
 $('noteFolder').onchange=e=>{const n=byId(current);if(!n)return;n.folder=e.target.value;collapsed.delete(n.folder);persist();renderFiles()};
 $('markdown').oninput=e=>{const n=byId(current);if(!n)return;n.body=e.target.value;persist();clearTimeout(autoTimer);autoTimer=setTimeout(()=>{if(view==='note')renderBacklinks();else draw()},210);if($('search').value)renderFiles()};

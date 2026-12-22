@@ -1,5 +1,6 @@
 /* Content-derived links. Never writes notes or uses the network. */
 (function(root){
+const semantic=typeof module==='object'&&module.exports?require('./semantic.js'):root.BedrockSemantic;
 const stop=new Set('это как для что где или если уже еще есть весь все так тут там вот про при над под без был была были быть будет будут после перед между можно надо нужно себя свой свои наш моя мои тебя тебя этих этот этих этих здесь текст заметка заметки название связь связи общий общая новое новые проект проекты работа работой итог итоги данные пункт пример вариант глава раздел формат шаг этап который которая которые такое просто только также того чем сам самой why when what where the and for with from are was were have has this that then your not all can note notes title project work will into about'.split(' '));
 const raw=s=>(String(s||'').toLocaleLowerCase('ru').replace(/ё/g,'е').match(/[\p{L}\d]+/gu)||[]);
 function stem(w){
@@ -42,6 +43,11 @@ function infer(notes,ignored=[]){
     const r=row(source.i,j);if(!r.exact||r.exact.length<source.n.title.length)r.exact=source.n.title;
   }}
  }
+ if(semantic){
+  const profiles=items.map(x=>semantic.profile(x.n)), keys=new Map();
+  for(let i=0;i<profiles.length;i++)for(const key of [...profiles[i].concepts.keys(), ...profiles[i].themes.keys()]){if(!keys.has(key))keys.set(key,[]);keys.get(key).push(i)}
+  for(const refs of keys.values()){if(refs.length>Math.max(30,Math.ceil(items.length*.65)))continue;for(let i=0;i<refs.length;i++)for(let j=i+1;j<refs.length;j++){let a=refs[i],b=refs[j];const sem=semantic.related(profiles[a],profiles[b]);if(sem.strong)row(a,b).sem=sem;}}
+ }
  const output=[];
  for(const r of scores.values()){
   const a=r.a.n.id,b=r.b.n.id,k=pair(a,b);
@@ -49,8 +55,8 @@ function infer(notes,ignored=[]){
   r.common.sort((x,y)=>y.score-x.score);
   const top=r.common.slice(0,5), strength=top.reduce((s,t)=>s+t.score,0), grounded=top.some(t=>t.title), strong=top[0];
   const related=grounded ? (top.length>=2&&strength>=2.6) : (top.length>=3&&strength>=3.0);
-  if(!r.exact&&!related)continue;
-  output.push({a,b,k,score:(r.exact?20:0)+strength,reason:r.exact?'Упоминание названия: '+r.exact:'Общие слова: '+top.slice(0,3).map(t=>t.word).join(', ')});
+  if(!r.exact&&!related&&!r.sem)continue;
+  output.push({a,b,k,score:(r.exact?20:0)+strength+(r.sem?.score||0),reason:r.exact?'Упоминание названия: '+r.exact:related?'Общие слова: '+top.slice(0,3).map(t=>t.word).join(', '):'Смысл: '+[...r.sem.concepts,...r.sem.themes].slice(0,3).join(', ')});
  }
  output.sort((a,b)=>b.score-a.score||a.k.localeCompare(b.k));const count=new Map();
  return output.filter(x=>{const a=count.get(x.a)||0,b=count.get(x.b)||0;if(a>=6||b>=6)return false;count.set(x.a,a+1);count.set(x.b,b+1);return true});

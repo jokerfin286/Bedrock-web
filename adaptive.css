@@ -119,3 +119,13 @@ dialog::backdrop{background:#191b34a0;backdrop-filter:blur(4px)}
 #syncOpen{margin-left:auto;max-width:48%;min-height:36px;font-size:12px}#syncOpen span{overflow:hidden;text-overflow:ellipsis}#syncOpen.sync-ok{color:var(--text);border-color:#57a17c66}#syncOpen.sync-ok .icon{color:#33865b}#syncOpen.sync-warn{border-color:#b2825a9c}.sync-sign-in{display:inline-flex;padding:6px 9px;border-radius:10px;text-decoration:none}@media(max-width:820px){#syncOpen{min-height:43px;max-width:40%;padding-inline:7px}.tabs .tab{max-width:42%}}@media(max-width:480px){.tabs:has(#noteTab:not([hidden])) #syncOpen{max-width:44px;min-width:44px}.tabs:has(#noteTab:not([hidden])) #syncOpen span{display:none}.tabs .tab{max-width:44%}}
 
 #localBadge{margin-left:auto;color:var(--muted);font-size:.75rem;align-self:center;white-space:nowrap}@media(max-width:350px){#localBadge{font-size:.63rem}}
+
+/* Bedrock 2.0: cluster hub emphasis, ranking cues and suggestion controls */
+#categoryAssistant{margin:.45rem 0;min-height:36px;font-size:.81rem}
+.suggestGroup{padding:.75rem 0;border-bottom:1px solid var(--border, #b2b2b24d)}
+.suggestGroup strong{display:block;margin-bottom:.3rem}
+.suggestGroup .check{padding:.3rem 0;line-height:1.35;align-items:flex-start}
+.searchResult{flex-wrap:wrap;text-align:left}
+.searchReason{width:100%;margin-left:24px;color:var(--muted);font-size:.72rem;white-space:normal}
+.node.hubNode .halo{opacity:.42;stroke:currentColor;stroke-width:1.5;stroke-dasharray:3 3}
+@media (prefers-reduced-motion:no-preference){.node{animation:bedrockAppear .32s ease-out;transition:opacity .2s ease}.edge{animation:bedrockAppear .4s ease-out;transition:opacity .2s ease}@keyframes bedrockAppear{from{opacity:0}to{opacity:1}}}

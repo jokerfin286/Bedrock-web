@@ -1,0 +1,4 @@
+.history-list{display:grid;gap:8px;max-height:42vh;overflow:auto}
+.history-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border:1px solid var(--border,#8884);border-radius:8px}
+.history-row span{min-width:0;overflow-wrap:anywhere;font-size:13px}
+.history-row button{flex:none}
