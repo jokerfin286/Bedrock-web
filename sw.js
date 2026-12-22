@@ -1,6 +1,6 @@
 /* Bedrock public offline shell. Change VERSION whenever release assets change. */
 'use strict';
-const VERSION='2.0.0';
+const VERSION='2.0.1';
 const ROOT=new URL(self.registration.scope);
 const PREFIX='bedrock-web:'+ROOT.pathname+':';
 const CACHE=PREFIX+VERSION;
@@ -8,7 +8,7 @@ const shell=new URL('index.html',ROOT).href;
 const base=['manifest.webmanifest','pwa.js','icon-180.png','icon-192.png','icon-512.png','icon-maskable-512.png'];
 function isAppAsset(value) {
   const u=new URL(value,ROOT);
-  return u.origin===ROOT.origin&&u.pathname.startsWith(ROOT.pathname)&&!u.search&&!u.hash&&
+  return u.origin===ROOT.origin&&u.pathname.startsWith(ROOT.pathname)&&(!u.search||u.search==='?v='+VERSION)&&!u.hash&&
     /\.(?:css|js|mjs|png|svg|webmanifest|woff2?)$/i.test(u.pathname);
 }
 self.addEventListener('install',event=>{
@@ -41,7 +41,7 @@ self.addEventListener('fetch',event=>{
   const req=event.request,u=new URL(req.url);
   if(req.method!=='GET'||u.origin!==ROOT.origin||!u.pathname.startsWith(ROOT.pathname))return;
   if(req.mode==='navigate'&&(u.pathname===ROOT.pathname||u.pathname===new URL(shell).pathname)){
-    event.respondWith((async()=>{const cache=await caches.open(CACHE);return await cache.match(shell)||fetch(req)})());
+    event.respondWith((async()=>{const cache=await caches.open(CACHE);try{const response=await fetch(req,{cache:'no-cache'});if(response.ok)return response}catch{}return await cache.match(shell)||new Response('Bedrock offline',{status:503})})());
   }else if(isAppAsset(u.href)){
     event.respondWith((async()=>{const cache=await caches.open(CACHE);return await cache.match(req)||fetch(req)})());
   }
