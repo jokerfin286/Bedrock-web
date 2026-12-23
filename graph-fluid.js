@@ -36,12 +36,17 @@
       const key = Math.min(i,j) * N + Math.max(i,j);
       if (seen.has(key)) continue;
       seen.add(key);
-      const a = bodies[i], b = bodies[j], dx = b.p.x - a.p.x, dy = b.p.y - a.p.y;
+      const a = bodies[i], b = bodies[j];
+      // The starting layout's unpinned reference geometry survives redraws and old manual pins.
+      const reference = Number.isFinite(a.p.restX) && Number.isFinite(a.p.restY) &&
+        Number.isFinite(b.p.restX) && Number.isFinite(b.p.restY);
+      const dx = reference ? b.p.restX-a.p.restX : b.p.x-a.p.x;
+      const dy = reference ? b.p.restY-a.p.restY : b.p.y-a.p.y;
       const d = Math.hypot(dx, dy);
       const sameGroup = a.p.cx === b.p.cx && a.p.cy === b.p.cy;
       // Preserve the graph's layout. Do not treat a screen-wide stretched edge as a new resting length.
       const minRest = a.shell + b.shell + 3;
-      const rest = bound(d, minRest, Math.max(minRest, (sameGroup ? 165 : 355)*spacing));
+      const rest = reference ? Math.max(minRest,d) : bound(d, minRest, Math.max(minRest, (sameGroup ? 165 : 355)*spacing));
       const angle = d ? 0 : (i + 1) * 2.4 + j;
       const ux = d ? dx/d : Math.cos(angle), uy = d ? dy/d : Math.sin(angle);
       links.push({a, b, rest, ux, uy, k: 0});

@@ -1,21 +1,25 @@
 /* Bedrock 2.2 graph controls and local visual board; no network access. */
 (function(root){
 'use strict';
-const defaults={spacing:1,physics:1,radius:1,palette:'original',pins:{}};
+const defaults={spacing:1,physics:1,radius:1,palette:'neutral',pins:{}};
 const storageName=()=>KEY+'.graph.v2';
 const boardKey=()=>KEY+'.canvas.v1';
 function read(key,fallback){try{const x=JSON.parse(localStorage.getItem(key));return x&&typeof x==='object'?x:fallback}catch{return fallback}}
 let settings={...defaults,pins:{}};
 const cap=(x,min,max)=>Math.max(min,Math.min(max,x));
 function safeSettings(x){
- return {spacing:cap(Number(x.spacing)||1,.55,2),physics:cap(Number(x.physics)||0,0,2),radius:cap(Number(x.radius)||1,.6,1.8),palette:['original','purple','mono'].includes(x.palette)?x.palette:'original',pins:Object.fromEntries(Object.entries(x.pins||{}).filter(([id,p])=>id.length<256&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<100000&&Math.abs(p.y)<100000).slice(0,2500))};
+ // Before the neutral view, original was the implicit palette, including when a pin
+ // or slider saved otherwise-default settings. Do not write during migration.
+ const palettes=['neutral','original','purple','mono'];
+ const palette=(!Number(x.styleVersion)&&x.palette==='original')||!palettes.includes(x.palette)?'neutral':x.palette;
+ return {styleVersion:1,spacing:cap(Number(x.spacing)||1,.55,2),physics:cap(Number(x.physics)||0,0,2),radius:cap(Number(x.radius)||1,.6,1.8),palette,pins:Object.fromEntries(Object.entries(x.pins||{}).filter(([id,p])=>id.length<256&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<100000&&Math.abs(p.y)<100000).slice(0,2500))};
 }
 function writeSettings(){try{localStorage.setItem(storageName(),JSON.stringify(settings));return true}catch{toast('Не удалось сохранить настройки графа');return false}}
 function pin(id,p){settings.pins[id]={x:p.x,y:p.y};writeSettings()}
 function unpin(id){delete settings.pins[id];writeSettings()}
 function pinned(id){return Object.prototype.hasOwnProperty.call(settings.pins,id)}
 function applyPins(positions){for(const [id,p] of positions){if(pinned(id)){p.x=settings.pins[id].x;p.y=settings.pins[id].y}}return positions}
-function nodeColor(original){return settings.palette==='purple'?'#9b80e8':settings.palette==='mono'?'#7b9ba8':original}
+function nodeColor(original){return settings.palette==='neutral'?'var(--graph-node, #969696)':settings.palette==='purple'?'#9b80e8':settings.palette==='mono'?'#7b9ba8':original}
 function limit(keep,es,nn,vicinity,scopeId,maxNodes=400,maxEdges=3000){
  const total=keep.length;
  if(keep.length>maxNodes){
@@ -29,7 +33,109 @@ let motion=null, cancelCurrentGrab=null;
 // One live controller per graph view. No storage writes in the animation loop.
 function cancelGrab(){if(cancelCurrentGrab)cancelCurrentGrab()}
 function stopMotion(){cancelGrab();if(motion){motion.dispose();motion=null}}
-function startMotion(coords,nodeEls,edgeEls,radii){
+// Label decisions use CSS pixels. The camera transform is inverted only on the text;
+// circles, edges, hit-testing and the stored graph positions remain in world space.
+function layoutLabels(records,width,height){
+ const placed=new Map(),cell=80,bins=new Map();
+ if(!(width>0&&height>0))return placed;
+ function cells(b,visit){
+  const x0=Math.floor(Math.max(-cell,b.x)/cell),x1=Math.floor(Math.min(width+cell,b.x+b.w)/cell);
+  const y0=Math.floor(Math.max(-cell,b.y)/cell),y1=Math.floor(Math.min(height+cell,b.y+b.h)/cell);
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)if(visit(x+':'+y))return true;
+  return false
+ }
+ function occupy(b){cells(b,k=>{if(!bins.has(k))bins.set(k,[]);bins.get(k).push(b);return false})}
+ function hits(b){return cells(b,k=>{const arr=bins.get(k);if(!arr)return false;
+  for(const z of arr)if(b.x<z.x+z.w&&b.x+b.w>z.x&&b.y<z.y+z.h&&b.y+b.h>z.y)return true;return false})}
+ const visible=records.filter(n=>Number.isFinite(n.x)&&Number.isFinite(n.y)&&n.x>=-n.r&&n.x<=width+n.r&&n.y>=-n.r&&n.y<=height+n.r);
+ for(const n of visible)occupy({x:n.x-n.r-2,y:n.y-n.r-2,w:2*n.r+4,h:2*n.r+4});
+ const ordered=visible.slice().sort((a,b)=>Number(!!b.force)-Number(!!a.force)||(b.priority||0)-(a.priority||0)||Number(a.slot==null)-Number(b.slot==null)||String(a.id).localeCompare(String(b.id)));
+ for(const n of ordered){
+  const {w,h}=n,r=n.r+6,x=n.x,y=n.y,d=n.r*.74+6;
+  // Below/above match the ordinary atlas; alternatives prevent collisions at the edges of a cluster.
+  const options=[[x-w/2,y+r],[x-w/2,y-r-h],[x+r,y-h/2],[x-r-w,y-h/2],
+   [x+d,y+d],[x-d-w,y+d],[x+d,y-d-h],[x-d-w,y-d-h],
+   [x-w*.25,y+r],[x-w*.75,y+r],[x-w*.25,y-r-h],[x-w*.75,y-r-h]];
+  // Small maps have room for a second ring of labels before hiding any title.
+  if(records.length<=48)options.push([x-w/2,y+r+20],[x-w/2,y-r-h-20],[x+r+16,y-h/2],[x-r-w-16,y-h/2]);
+  const slots=[...options.keys()];if(n.slot!=null&&slots.includes(n.slot)){slots.splice(slots.indexOf(n.slot),1);slots.unshift(n.slot)}
+  let fallback=null;
+  for(const slot of slots){
+   const [px,py]=options[slot];
+   const bx=Math.min(Math.max(3,px),Math.max(3,width-w-3)),by=py;
+   if(Math.abs(bx-px)>w*.49+4||by<2||by+h>height-2||w>width-4)continue;
+   const box={x:bx-1,y:by-1,w:w+2,h:h+2};
+   if(!fallback)fallback={x:bx,y:by,slot};
+   if(hits(box))continue;
+   placed.set(n.id,{x:bx,y:by,slot});occupy(box);break;
+  }
+  if(n.force&&!placed.has(n.id)){
+   const f=fallback||{x:Math.min(Math.max(2,x-w/2),Math.max(2,width-w-2)),y:Math.min(Math.max(2,y+r),Math.max(2,height-h-2)),slot:0};
+   placed.set(n.id,f);occupy({x:f.x-1,y:f.y-1,w:w+2,h:h+2});
+  }
+ }
+ return placed
+}
+// Preserve every character across tspans, including spaces between wrapped words.
+function wrapLabel(value,limit,measure){
+ if(measure(value)<=limit)return [value];
+ const lines=[];let line='';
+ for(const tok of value.match(/\s+|\S+/gu)||[]){
+  if(/^\s+$/u.test(tok)){line+=tok;continue}
+  if(line&&measure(line+tok)>limit){lines.push(line);line=''}
+  if(measure(tok)<=limit){line+=tok;continue}
+  for(const ch of tok){if(line&&measure(line+ch)>limit){lines.push(line);line=''}line+=ch}
+ }
+ if(line||!lines.length)lines.push(line);
+ return lines
+}
+function makeLabelPainter(rows){
+ if(!rows?.length)return null;
+ const SAMPLE=rows[0].t, font=root.getComputedStyle(SAMPLE);
+ const family=font.fontFamily||'system-ui, sans-serif',weight=font.fontWeight||'500',px=14,lh=18;
+ const ctx=document.createElement('canvas').getContext('2d');if(ctx)ctx.font=weight+' '+px+'px '+family;
+ const measure=s=>ctx?ctx.measureText(s).width:Array.from(s).length*px*.57;
+ let wrapAt=0,highlight='',focus='',dirty=true,previous=-Infinity;
+ return {
+  dirty(){dirty=true},
+  attention(id,kind,on){if(kind==='focus'){if(on)focus=id;else if(focus===id)focus=''}else{if(on)highlight=id;else if(highlight===id)highlight=''}dirty=true},
+  paint(now,settled){
+   if(!dirty&&!settled&&now-previous<80)return;
+   dirty=false;previous=now;
+   const width=map.clientWidth,height=map.clientHeight,s=scale;
+   if(!width||!height||!(s>0))return;
+   const wrap=Math.max(32,Math.min(width<=420?98:258,width-18));
+   if(wrap!==wrapAt){
+    wrapAt=wrap;
+    for(const n of rows){
+     const lines=wrapLabel(n.label,wrap,measure);
+     n.w=Math.ceil(lines.reduce((w,line)=>Math.max(w,measure(line.trimEnd())),0))+4;n.h=lh*lines.length;
+     n.t.replaceChildren();
+     for(const [i,line] of lines.entries()){
+      const sp=document.createElementNS('http://www.w3.org/2000/svg','tspan');
+      sp.setAttribute('x','0');sp.setAttribute('y',String(i*lh+14));sp.textContent=line;n.t.append(sp)
+     }
+    }
+   }
+   for(const n of rows){n.x=tx+n.p.x*s;n.y=ty+n.p.y*s;n.r=n.radius*s;n.force=(highlight||focus)===n.id}
+   const chosen=layoutLabels(rows,width,height);
+   for(const n of rows){
+    const q=chosen.get(n.id),shown=!!q;
+    if(n.shown!==shown){n.t.setAttribute('visibility',shown?'visible':'hidden');n.shown=shown}
+    if(!q)continue;
+    n.slot=q.slot;
+    const dx=(q.x+n.w/2-n.x)/s,dy=(q.y-n.y)/s;
+    const transform='translate('+dx.toFixed(3)+' '+dy.toFixed(3)+') scale('+(1/s).toFixed(5)+')';
+    if(n.transform!==transform){n.transform=transform;n.t.setAttribute('transform',transform)}
+   }
+  }
+ }
+}
+function refreshLabels(){motion?.refreshLabels()}
+function attentionLabel(id,kind,on){motion?.attentionLabel(id,kind,on)}
+
+function startMotion(coords,nodeEls,edgeEls,radii,labelRows){
+ const labels=makeLabelPainter(labelRows);
  if(!nodeEls.size)return;
  const media=root.matchMedia?.('(prefers-reduced-motion: reduce)');
  const bodies=[...coords].filter(([id])=>nodeEls.has(id)).map(([id,point])=>({id,point,radius:radii.get(id),pinned:pinned(id)}));
@@ -48,7 +154,7 @@ function startMotion(coords,nodeEls,edgeEls,radii){
  function frame(now){
   raf=0;if(dead||document.hidden)return;
   const dt=last===null?1/60:Math.min(.05,Math.max(0,(now-last)/1000));
-  last=now;const more=sim.step(dt);paint();
+  last=now;const more=sim.step(dt);paint();labels?.paint(now,!more);
   if(more)schedule();else last=null;
  }
  function schedule(){if(!dead&&!raf&&!document.hidden)raf=requestAnimationFrame(frame)}
@@ -60,7 +166,7 @@ function startMotion(coords,nodeEls,edgeEls,radii){
  document.addEventListener('visibilitychange',visibility);
  root.addEventListener('pagehide',hide);root.addEventListener('pageshow',resume);
  media?.addEventListener?.('change',changeMotion);
- motion={sim,schedule,dispose(){dead=true;pause();document.removeEventListener('visibilitychange',visibility);
+ motion={sim,schedule,refreshLabels(){if(labels){labels.dirty();schedule()}},attentionLabel(id,kind,on){if(labels){labels.attention(id,kind,on);schedule()}},dispose(){dead=true;pause();document.removeEventListener('visibilitychange',visibility);
   root.removeEventListener('pagehide',hide);root.removeEventListener('pageshow',resume);media?.removeEventListener?.('change',changeMotion)}};
  schedule();
 }
@@ -116,7 +222,7 @@ function controls(){
   const row=el('label',name),output=el('output',settings[key].toFixed(2)),input=el('input');row.className='field graph-range';input.type='range';input.min=min;input.max=max;input.step=step;input.value=settings[key];input.oninput=()=>output.textContent=Number(input.value).toFixed(2);input.onchange=()=>{settings[key]=Number(input.value);writeSettings();rebuild()};row.append(output,input);block.append(row)
  }
  const row=el('label','Цветовая схема'), select=el('select');row.className='field';
- for(const [value,title] of [['original','Темы / категории'],['purple','Фиолетовый'],['mono','Графитовый']]){const opt=el('option',title);opt.value=value;select.append(opt)}select.value=settings.palette;select.onchange=()=>{settings.palette=select.value;writeSettings();rebuild()};row.append(select);block.append(row);
+ for(const [value,title] of [['neutral','Нейтральная'],['original','Темы / категории'],['purple','Фиолетовый'],['mono','Графитовый']]){const opt=el('option',title);opt.value=value;select.append(opt)}select.value=settings.palette;select.onchange=()=>{settings.palette=select.value;writeSettings();rebuild()};row.append(select);block.append(row);
  block.append(action('Открепить все узлы',()=>{settings.pins={};writeSettings();rebuild()},'quiet full'),el('p','Потяни заметку: связанные узлы последуют за ней. Правый клик / Shift+клик / клавиша P переключает закрепление. Настройки на этом устройстве.'));block.lastChild.className='autoHint';document.querySelector('#config .rightInner').append(block);
  const footer=document.querySelector('.graphfooter');if(footer?.firstElementChild)footer.firstElementChild.textContent='Нажми узел для заметки · потяни, чтобы сдвинуть связанные узлы';
  const open=action('Canvas',openBoard,'quiet');open.id='boardOpen';open.title='Бесконечная визуальная доска';document.querySelector('#graphView .viewhead').append(open);
@@ -210,6 +316,6 @@ function openBoard(){
  if(!boardSaveFailed||!board)board=cleanBoard(read(boardKey(),emptyBoard()));dialog.showModal();renderBoard();
 }
 function init(){settings=safeSettings({...defaults,...read(storageName(),{})});controls()}
-const api={init,limit,bindNode,startMotion,stopMotion,cancelGrab,applyPins,nodeColor,settings:()=>settings,cleanBoard,endpoint,safeSettings};
+const api={init,limit,layoutLabels,wrapLabel,refreshLabels,attentionLabel,bindNode,startMotion,stopMotion,cancelGrab,applyPins,nodeColor,settings:()=>settings,cleanBoard,endpoint,safeSettings};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.BedrockGraphPlus=api;
 })(typeof globalThis==='object'?globalThis:this);

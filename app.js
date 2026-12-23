@@ -163,50 +163,158 @@ function model(){
  let keep=[...items.values()].filter(n=>(!vicinity||vicinity.has(n.id))&&(!f||n.folder===f)&&(!q||found?.has(n.id)||norm(n.label+' '+(n.kind==='note'?tags(n.body).map(s=>'#'+s).join(' '):'')).includes(q))&&($('showUnlinked').checked||nn.get(n.id).size||n.id===scope));
  return {...BedrockGraphPlus.limit(keep,es,nn,vicinity,scope),nn,inferred};
 }
+function graphNodeRadius(n,degree){
+ const d=Math.max(0,Number(degree)||0), role=n.kind==='missing'?.80:n.kind==='tag'?.9:1;
+ return ((3.1+Math.min(14,1.9*Math.sqrt(d)))*role+(n.id===scope?1.5:0))*BedrockGraphPlus.settings().radius
+}
 function positions(keep,es){
- const gp=BedrockGraphPlus.settings();
- const groups=[...new Set(keep.map(n=>n.group??n.folder))], pockets=new Map(), data=[];
- for(const n of keep){const key=n.group??n.folder;if(!pockets.has(key))pockets.set(key,[]);pockets.get(key).push(n)}
- for(const [j,g] of groups.entries()){
-  let ns=pockets.get(g), aa=j*2*Math.PI/groups.length-.8, spread=groups.length===1?0:Math.min(500,126+keep.length*4)*gp.spacing;
-  const cx=Math.cos(aa)*spread,cy=Math.sin(aa)*spread*.72;
-  ns.forEach((n,i)=>{const a=i*2.399963, r=ns.length===1?0:42*Math.sqrt(i+.45)*gp.spacing;data.push({id:n.id,x:cx+Math.cos(a)*r,y:cy+Math.sin(a)*r,cx,cy})});
+ const gp=BedrockGraphPlus.settings(),sp=gp.spacing,ix=new Map(),N=keep.length;if(!N)return ix;
+ // Folder is metadata, not a physical cage: use communities only when the user asks.
+ const cluster=!!$('clusterMode').checked, group=n=>n.group??n.folder??'';
+ const hash=s=>{let h=2166136261;for(const c of String(s))h=Math.imul(h^c.charCodeAt(0),16777619);h=Math.imul(h^(h>>>16),0x85ebca6b);return(h^(h>>>13))>>>0};
+ const nodes=keep.map((n,i)=>({n,i,id:n.id,h:hash(n.id),x:0,y:0,dx:0,dy:0,ax:0,ay:0,r:0,adj:[],children:[],parent:null,depth:0,load:1,group:group(n)}));
+ const ids=new Map(nodes.map(p=>[p.id,p])),edges=[];
+ for(const [a,b] of es){const u=ids.get(a),v=ids.get(b);if(!u||!v||u===v)continue;u.adj.push(v);v.adj.push(u);edges.push([u,v])}
+ for(const p of nodes){p.r=graphNodeRadius(p.n,p.adj.length);p.adj.sort((a,b)=>a.h-b.h||a.i-b.i)}
+ const parts=[],visited=new Set();
+ function flood(seed){
+  const q=[seed],dist=new Map([[seed,0]]);
+  for(let i=0;i<q.length;i++){const u=q[i];for(const v of u.adj)if(!dist.has(v)){dist.set(v,dist.get(u)+1);q.push(v)}}
+  return {q,dist}
  }
- const ix=new Map(data.map(n=>[n.id,n]));const linked=es.map(([a,b])=>[ix.get(a),ix.get(b)]);
- if(data.length<=260&&gp.physics>0)for(let k=0;k<88;k++){
-  for(let i=0;i<data.length;i++){let p=data[i];p.x+=(p.cx-p.x)*.012;p.y+=(p.cy-p.y)*.012;
-   for(let j=i+1;j<data.length;j++){let q=data[j],dx=q.x-p.x,dy=q.y-p.y,d2=dx*dx+dy*dy+.01,d=Math.sqrt(d2);if(d>370)continue;let v=Math.min(4,4700/d2)*(k<65?1:.6);dx*=v/d;dy*=v/d;p.x-=dx;p.y-=dy;q.x+=dx;q.y+=dy}}
-  for(const [p,q] of linked){let dx=q.x-p.x,dy=q.y-p.y,d=Math.hypot(dx,dy)||1,v=(d-(p.cx===q.cx&&p.cy===q.cy?104:225)*gp.spacing)*.015*gp.physics/d;p.x+=dx*v;p.y+=dy*v;q.x-=dx*v;q.y-=dy*v}
+ for(const p of nodes)if(!visited.has(p)){let {q}=flood(p);for(const n of q)visited.add(n);parts.push({ns:q,es:[],key:Math.min(...q.map(n=>n.h))})}
+ for(const a of parts)for(const p of a.ns)p.part=a;for(const e of edges)e[0].part.es.push(e);
+ const TAU=Math.PI*2, PHI=2.39996323;
+ for(const part of parts){
+  const list=part.ns, m=list.length;if(m<2)continue;
+  // A central hub roots the topology. Equivalent choices in a plain chain prefer its middle.
+  const a=flood(list[list.length-1]),b=flood(a.q[a.q.length-1]);
+  const root=list.slice().sort((x,y)=>y.adj.length-x.adj.length||
+    Math.max(a.dist.get(x),b.dist.get(x))-Math.max(a.dist.get(y),b.dist.get(y))||x.h-y.h)[0];
+  const order=[root],seen=new Set(order);
+  for(let i=0;i<order.length;i++){
+   const p=order[i];for(const q of p.adj)if(!seen.has(q)){seen.add(q);q.parent=p;q.depth=p.depth+1;p.children.push(q);order.push(q)}
+  }
+  for(let i=m-1;i>=0;i--){const p=order[i];p.load=p.children.length?p.children.reduce((s,n)=>s+n.load,0):1}
+  const layers=[],before=[];for(const p of order)layers[p.depth]=(layers[p.depth]||0)+1;for(let i=0,total=0;i<layers.length;i++){before[i]=total;total+=layers[i]}
+  root.angle=(root.h/4294967296)*TAU;root.arc=TAU;
+  for(const p of order){
+   const dep=p.depth;
+   if(dep){const t=p.angle+dep*.13+(p.h/4294967296-.5)*.11;
+    const limit=(65+40*Math.sqrt(m))*sp, ring=limit*(1-Math.exp(-100*sp*dep/limit));
+    // A 399-leaf hub must start on a disc, not a circle of 399 near-coincident points.
+    const u=p.h/4294967296, coverage=34*sp*Math.sqrt(before[dep]+layers[dep]*u);
+    const r=Math.max(ring*(.93+.14*u),coverage);p.x=Math.cos(t)*r*1.1;p.y=Math.sin(t)*r}
+   let start=p.angle-p.arc/2;
+   for(const q of p.children){q.arc=p.arc*q.load/p.load;q.angle=start+q.arc/2;start+=q.arc}
+  }
+  const pitch=Math.max(100*sp,2*Math.max(...list.map(p=>p.r))+16), bins=new Map(),next=new Int32Array(N);
+  const key=(x,y)=>x*1048576+y;
+  const near=34*sp,personal=78*sp;
+  function local(project){
+   let peak=0;bins.clear();
+   for(const p of list){let gx=Math.floor(p.x/pitch),gy=Math.floor(p.y/pitch);
+    for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){
+     let k=bins.get(key(gx+i,gy+j));
+     for(;k!==undefined&&k>=0;k=next[k]){const q=nodes[k],pairR=p.r+q.r+11,hard=pairR>near?pairR:near,soft=hard>personal?hard:personal;
+      const d0=project?hard:soft;let dx=p.x-q.x,dy=p.y-q.y,d2=dx*dx+dy*dy;if(d2>=d0*d0)continue;
+      let d=Math.sqrt(d2);if(d<.00001){const t=(p.i+1)*PHI+q.i;dx=Math.cos(t);dy=Math.sin(t)}else{dx/=d;dy/=d}
+      const force=(d0-d)*(project?.51:.27);
+      if(project){if(force>peak)peak=force;p.x+=dx*force;p.y+=dy*force;q.x-=dx*force;q.y-=dy*force}
+      else{p.ax+=dx*force;p.ay+=dy*force;q.ax-=dx*force;q.ay-=dy*force}
+     }
+    }
+    const k=key(Math.floor(p.x/pitch),Math.floor(p.y/pitch));next[p.i]=bins.get(k)??-1;bins.set(k,p.i)
+   }
+   return peak
+  }
+  const rounds=m<65?46:m<180?28:14,cosets=new Map();
+  if(cluster)for(const p of list){if(!cosets.has(p.group))cosets.set(p.group,{x:0,y:0,n:0});cosets.get(p.group).n++}
+  const ropes=part.es.map(([u,v])=>({u,v,rest:sp*(83+Math.min(170,(Math.sqrt(u.adj.length)+Math.sqrt(v.adj.length))*6)),
+   k:.11*Math.min(1.7,gp.physics)/Math.sqrt(Math.max(1,Math.min(u.adj.length,v.adj.length)))}));
+  for(let turn=0;turn<rounds;turn++){
+   for(const p of list){p.ax=-p.x*.0009;p.ay=-p.y*.0011}
+   if(cluster&&cosets.size>1){
+    for(const c of cosets.values())c.x=c.y=0;
+    for(const p of list){const c=cosets.get(p.group);c.x+=p.x;c.y+=p.y}
+    for(const p of list){const c=cosets.get(p.group);p.ax+=(c.x/c.n-p.x)*.012;p.ay+=(c.y/c.n-p.y)*.012}
+   }
+   for(const {u,v,rest,k} of ropes){
+    const dx=v.x-u.x,dy=v.y-u.y,d=Math.sqrt(dx*dx+dy*dy)||1;
+    const f=Math.max(-28,Math.min(38,(d-rest)*k))/d, wu=1/Math.sqrt(u.adj.length),wv=1/Math.sqrt(v.adj.length);
+    u.ax+=dx*f*wu;u.ay+=dy*f*wu;v.ax-=dx*f*wv;v.ay-=dy*f*wv
+   }
+   local(false);const cap=sp*(turn<rounds*.55?18:8);
+   for(const p of list){p.dx=(p.dx+p.ax)*.67;p.dy=(p.dy+p.ay)*.67;
+    p.x+=Math.max(-cap,Math.min(cap,p.dx));p.y+=Math.max(-cap,Math.min(cap,p.dy))}
+  }
+  for(let i=0;i<12&&local(true)>.18;i++){}
+  // Turn the longest axis toward a landscape screen. A topology, not a folder ring, sets the shape.
+  let mx=0,my=0;for(const p of list){mx+=p.x;my+=p.y}mx/=m;my/=m;
+  let xx=0,yy=0,xy=0;for(const p of list){p.x-=mx;p.y-=my;xx+=p.x*p.x;yy+=p.y*p.y;xy+=p.x*p.y}
+  const angle=.5*Math.atan2(2*xy,xx-yy),c=Math.cos(angle),s=Math.sin(angle);
+  for(const p of list){const x=p.x,y=p.y;p.x=(c*x+s*y)*1.10;p.y=-s*x+c*y}
  }
+ // Pack independent islands near one another without fake edges or isolated rows.
+ parts.sort((a,b)=>b.ns.length-a.ns.length||a.key-b.key);
+ const packed=[],occ=new Map(),cursors=new Map(),pitch=96*sp,key=(x,y)=>x*1048576+y;
+ function cells(box,fn){for(let x=Math.floor(box.x1/pitch);x<=Math.floor(box.x2/pitch);x++)for(let y=Math.floor(box.y1/pitch);y<=Math.floor(box.y2/pitch);y++){if(fn(key(x,y)))return true}return false}
+ function busy(box){return cells(box,k=>{for(const r of occ.get(k)||[])if(box.x1<r.x2&&r.x1<box.x2&&box.y1<r.y2&&r.y1<box.y2)return true;return false})}
+ for(const part of parts){
+  let x1=Infinity,y1=Infinity,x2=-Infinity,y2=-Infinity;
+  for(const p of part.ns){x1=Math.min(x1,p.x-p.r);x2=Math.max(x2,p.x+p.r);y1=Math.min(y1,p.y-p.r);y2=Math.max(y2,p.y+p.r)}
+  let mx=(x1+x2)/2,my=(y1+y2)/2,wx=(x2-x1)/2+19*sp,wy=(y2-y1)/2+18*sp,box,x=0,y=0;
+  const footprint=wx+','+wy;
+  for(let k=cursors.get(footprint)||0;;k++){
+   if(k){let a=k*PHI,rad=Math.sqrt(k)*29*sp;x=1.19*rad*Math.cos(a);y=.91*rad*Math.sin(a)}
+   box={x1:x-wx,x2:x+wx,y1:y-wy,y2:y+wy};if(!busy(box)){cursors.set(footprint,k+1);break}
+  }
+  cells(box,k=>{let a=occ.get(k);if(!a)occ.set(k,a=[]);a.push(box)});packed.push(box);
+  for(const p of part.ns)ix.set(p.id,{id:p.id,x:p.x-mx+x,y:p.y-my+y,cx:x,cy:y})
+ }
+ const cx=(Math.min(...packed.map(v=>v.x1))+Math.max(...packed.map(v=>v.x2)))/2;
+ const cy=(Math.min(...packed.map(v=>v.y1))+Math.max(...packed.map(v=>v.y2)))/2;
+ const spanX=Math.max(...packed.map(v=>v.x2))-Math.min(...packed.map(v=>v.x1)),spanY=Math.max(...packed.map(v=>v.y2))-Math.min(...packed.map(v=>v.y1));
+ const portrait=typeof map!=='undefined'&&map.clientHeight>map.clientWidth&&map.clientWidth>0;
+ const stretchX=portrait?1:Math.min(1.35,Math.max(1,1.42*spanY/Math.max(1,spanX)));
+ for(const p of ix.values()){p.x=(p.x-cx)*stretchX;p.y-=cy;p.cx=(p.cx-cx)*stretchX;p.cy-=cy;p.restX=p.x;p.restY=p.y}
  return BedrockGraphPlus.applyPins(ix)
 }
-function transform(){world.setAttribute('transform','translate('+tx+' '+ty+') scale('+scale+')')}
+function transform(){world.setAttribute('transform','translate('+tx+' '+ty+') scale('+scale+')');BedrockGraphPlus.refreshLabels()}
 function boundsFit(){if(view!=='graph')return;const w=map.clientWidth,h=map.clientHeight;if(!w||!h)return;if(!rendered.length){scale=1;tx=w/2;ty=h/2;return transform()}
- let lo=Infinity,hi=-Infinity,top=Infinity,bottom=-Infinity;for(const n of rendered){const p=coords.get(n.id);lo=Math.min(lo,p.x-76);hi=Math.max(hi,p.x+76);top=Math.min(top,p.y-48);bottom=Math.max(bottom,p.y+43)}
- scale=Math.max(.08,Math.min(1.42,(w-22)/Math.max(1,hi-lo),(h-54)/Math.max(1,bottom-top)));tx=w/2-(hi+lo)/2*scale;ty=h*.46-(top+bottom)/2*scale;transform()
+ // Stable screen-space margin for full labels; use the available stage rather than a fixed world-space border.
+ let lo=Infinity,hi=-Infinity,top=Infinity,bottom=-Infinity;
+ for(const n of rendered){const p=coords.get(n.id);if(!p)continue;const r=n.graphRadius??graphNodeRadius(n,12);lo=Math.min(lo,p.x-r);hi=Math.max(hi,p.x+r);top=Math.min(top,p.y-r);bottom=Math.max(bottom,p.y+r)}
+ const mx=Math.min(55,w*.12),my=Math.min(42,h*.12);
+ scale=Math.max(.06,Math.min(2.15,(w-2*mx)/Math.max(1,hi-lo),(h-2*my)/Math.max(1,bottom-top)));tx=w/2-(hi+lo)/2*scale;ty=h/2-(top+bottom)/2*scale;transform()
 }
 function draw(){
  if(view!=='graph')return;
- BedrockGraphPlus.stopMotion();
+ BedrockGraphPlus.stopMotion();map.dataset.palette=BedrockGraphPlus.settings().palette;
  if(scope&&!byId(scope))scope='';
- const {keep,es,nn,inferred,total,edgeTotal}=model();rendered=keep;const sig=JSON.stringify([keep.map(n=>[n.id,n.folder,n.group]),es,scope]);if(sig!==graphMode){coords=positions(keep,es);graphMode=sig}
+ const {keep,es,nn,inferred,total,edgeTotal}=model();rendered=keep;const sig=JSON.stringify([keep.map(n=>[n.id,n.folder,n.group]),es,scope,$('clusterMode').checked]);if(sig!==graphMode){coords=positions(keep,es);graphMode=sig}
  $('edges').replaceChildren();$('nodes').replaceChildren();$('legend').replaceChildren();
  const autos=es.reduce((i,[a,b])=>i+ +inferred.has(BedrockAuto.pair(a,b)),0);
  $('stat').textContent=keep.filter(x=>x.kind==='note').length+' заметок · '+(es.length-autos)+' ручн. · '+autos+' авто'+(scope?' · '+byId(scope).title:'')+(total>keep.length?' · показано '+keep.length+' из '+total+' узлов, уточни фильтр':'')+(edgeTotal>es.length?' · '+es.length+' из '+edgeTotal+' связей':'');$('emptyGraph').hidden=!!keep.length;
  $('local').disabled=!byId(current);$('global').classList.toggle('selected',!scope);$('local').classList.toggle('selected',!!scope);$('depthWrap').hidden=!scope;
  for(const f of new Set(keep.filter(n=>n.kind==='note').map(n=>n.group??n.folder))){let l=el('span'),i=el('i');i.style.setProperty('--color',keep.find(n=>(n.group??n.folder)===f&&n.kind==='note').color);l.append(i,document.createTextNode(f||'Без категории'));$('legend').append(l)}
  if(autos){const l=el('span'),i=el('i');i.className='autoLegend';l.append(i,document.createTextNode('Автосвязь'));$('legend').append(l)}
- const nodeEls=new Map(), edgeEls=[], labelBoxes=[], radii=new Map();
+ const nodeEls=new Map(), edgeEls=[], labelRows=[], radii=new Map();let hoveredId=null,focusedId=null;
  for(const [a,b] of es){const p=coords.get(a),q=coords.get(b),line=svg('line',{x1:p.x,y1:p.y,x2:q.x,y2:q.y,class:'edge'});const reason=inferred.get(BedrockAuto.pair(a,b));if(reason){const tt=svg('title',{});tt.textContent=reason;line.classList.add('autoEdge');line.append(tt)}edgeEls.push([a,b,line]);$('edges').append(line)}
- for(const n of keep){let p=coords.get(n.id),r=(Math.min(15,5.5+Math.sqrt(nn.get(n.id).size)*2.5)+(n.id===scope?2:0))*BedrockGraphPlus.settings().radius;
- let g=svg('g',{class:'node'+(n.kind==='note'&&nn.get(n.id).size>=Math.max(3,Math.ceil(es.length/Math.max(keep.length,1)*2))?' hubNode':''),transform:'translate('+p.x+' '+p.y+')',tabindex:'0',role:'button','aria-label':n.label}),h=svg('circle',{r:r+6,fill:n.color,class:'halo'}),c=svg('circle',{r,fill:n.kind==='missing'?'#27202f':n.color,stroke:n.color,'stroke-width':n.kind==='missing'?2:1,'stroke-dasharray':n.kind==='missing'?'3 3':'none'}),t=svg('text',{x:0,y:r+15});t.textContent=n.label.length>26?n.label.slice(0,24)+'…':n.label;
- const half=t.textContent.length*(mobile()?4.15:3.65)+3;for(const y of [r+15,-r-9,r+30,-r-24,r+44]){const box=[p.x-half,p.y+y-12,p.x+half,p.y+y+4];if(labelBoxes.some(b=>box[0]<b[2]&&b[0]<box[2]&&box[1]<b[3]&&b[1]<box[3])&&y!==r+44)continue;labelBoxes.push(box);t.setAttribute('y',y);break;}
+ for(const n of keep){let p=coords.get(n.id),r=graphNodeRadius(n,nn.get(n.id).size);n.graphRadius=r;
+ let g=svg('g',{class:'node'+(n.kind==='note'&&nn.get(n.id).size>=Math.max(3,Math.ceil(es.length/Math.max(keep.length,1)*2))?' hubNode':''),transform:'translate('+p.x+' '+p.y+')',tabindex:'0',role:'button','aria-label':n.label}),h=svg('circle',{r:r+6,fill:n.color,class:'halo'}),c=svg('circle',{r,fill:n.kind==='missing'?'#27202f':n.color,stroke:n.color,'stroke-width':n.kind==='missing'?2:1,'stroke-dasharray':n.kind==='missing'?'3 3':'none'}),t=svg('text',{class:'graph-node-label',x:0,y:0,'aria-hidden':'true',visibility:'hidden'});t.style.fontSize='14px';t.textContent=n.label;
+ labelRows.push({id:n.id,label:n.label,t,p,radius:r,priority:(n.id===scope?100:0)+(n.id===current?40:0)+(n.kind==='note'?10:0)+Math.min(25,nn.get(n.id).size)});
  const details=svg('title',{});details.textContent=n.label+' · связей: '+nn.get(n.id).size;
  const go=()=>{if(n.kind==='note')openNote(n.id);else if(n.kind==='missing')newNote(n.label);else{$('graphSearch').value=n.label;draw()}};
- const hover=on=>{for(const [id,e] of nodeEls)e.classList.toggle('dim',on&&n.id!==id&&!nn.get(n.id).has(id));for(const [a,b,e] of edgeEls)e.classList.toggle('dim',on&&a!==n.id&&b!==n.id)};
- g.onclick=()=>{if(Date.now()-draggedAt>420)go()};g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}};g.onmouseenter=()=>hover(true);g.onmouseleave=()=>hover(false);g.onfocus=()=>hover(true);g.onblur=()=>hover(false);
+ const hover=(on,kind)=>{BedrockGraphPlus.attentionLabel(n.id,kind,on);
+  if(kind==='focus'){if(on)focusedId=n.id;else if(focusedId===n.id)focusedId=null}
+  else{if(on)hoveredId=n.id;else if(hoveredId===n.id)hoveredId=null}
+  const active=hoveredId||focusedId,neighbors=active?nn.get(active):null;
+  for(const [id,e] of nodeEls){const self=active===id,adj=!!neighbors?.has(id);e.classList.toggle('dim',!!active&&!self&&!adj);e.classList.toggle('is-active',!!active&&self);e.classList.toggle('is-neighbor',!!active&&!self&&adj)}
+  for(const [a,b,e] of edgeEls){const adj=a===active||b===active;e.classList.toggle('dim',!!active&&!adj);e.classList.toggle('is-active',!!active&&adj)}};
+ g.onclick=()=>{if(Date.now()-draggedAt>420)go()};g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}};g.onmouseenter=()=>hover(true,'hover');g.onmouseleave=()=>hover(false,'hover');g.onfocus=()=>hover(true,'focus');g.onblur=()=>hover(false,'focus');
  g.append(details,h,c,t);$('nodes').append(g);nodeEls.set(n.id,g);radii.set(n.id,r);BedrockGraphPlus.bindNode(g,n,p)}
- BedrockGraphPlus.startMotion(coords,nodeEls,edgeEls,radii);
+ BedrockGraphPlus.startMotion(coords,nodeEls,edgeEls,radii,labelRows);
  if(sig!==graphSizes){graphSizes=sig;boundsFit()}else if(!scale)boundsFit()
 }
 function zoom(f,x=map.clientWidth/2,y=map.clientHeight/2){let newK=Math.min(5,Math.max(.06,scale*f));tx=x-(x-tx)*newK/scale;ty=y-(y-ty)*newK/scale;scale=newK;transform()}
