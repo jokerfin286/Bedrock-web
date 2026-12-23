@@ -25,31 +25,89 @@ function limit(keep,es,nn,vicinity,scopeId,maxNodes=400,maxEdges=3000){
  const allowed=new Set(keep.map(x=>x.id)),visible=es.filter(([a,b])=>allowed.has(a)&&allowed.has(b));
  return {keep,es:visible.slice(0,maxEdges),total,edgeTotal:visible.length};
 }
-function bindNode(g,n,point,edges){
- const isNote=n.kind==='note';
- if(!isNote)return;
+let motion=null, cancelCurrentGrab=null;
+// One live controller per graph view. No storage writes in the animation loop.
+function cancelGrab(){if(cancelCurrentGrab)cancelCurrentGrab()}
+function stopMotion(){cancelGrab();if(motion){motion.dispose();motion=null}}
+function startMotion(coords,nodeEls,edgeEls,radii){
+ if(!nodeEls.size)return;
+ const media=root.matchMedia?.('(prefers-reduced-motion: reduce)');
+ const bodies=[...coords].filter(([id])=>nodeEls.has(id)).map(([id,point])=>({id,point,radius:radii.get(id),pinned:pinned(id)}));
+ const sim=root.BedrockFluid.create(bodies,edgeEls,{spacing:settings.spacing,physics:settings.physics,reducedMotion:!!media?.matches});
+ const visuals=new Map(bodies.map(({id,point})=>[id,{el:nodeEls.get(id),point,x:point.x,y:point.y,ends:[]}]));
+ for(const [a,b,line] of edgeEls){visuals.get(a).ends.push([line,'x1','y1']);visuals.get(b).ends.push([line,'x2','y2'])}
+ let raf=0,last=null,dead=false;
+ function paint(){
+  for(const v of visuals.values()){
+   const x=Math.round(v.point.x*100)/100,y=Math.round(v.point.y*100)/100;
+   if(x===v.x&&y===v.y)continue;
+   v.x=x;v.y=y;v.el.setAttribute('transform','translate('+x+' '+y+')');
+   for(const [e,xa,ya] of v.ends){e.setAttribute(xa,x);e.setAttribute(ya,y)}
+  }
+ }
+ function frame(now){
+  raf=0;if(dead||document.hidden)return;
+  const dt=last===null?1/60:Math.min(.05,Math.max(0,(now-last)/1000));
+  last=now;const more=sim.step(dt);paint();
+  if(more)schedule();else last=null;
+ }
+ function schedule(){if(!dead&&!raf&&!document.hidden)raf=requestAnimationFrame(frame)}
+ function pause(){if(raf)cancelAnimationFrame(raf);raf=0;last=null}
+ function visibility(){if(document.hidden){cancelGrab();pause()}else schedule()}
+ function resume(){last=null;schedule()}
+ function changeMotion(){rebuild()}
+ function hide(){cancelGrab();pause()}
+ document.addEventListener('visibilitychange',visibility);
+ root.addEventListener('pagehide',hide);root.addEventListener('pageshow',resume);
+ media?.addEventListener?.('change',changeMotion);
+ motion={sim,schedule,dispose(){dead=true;pause();document.removeEventListener('visibilitychange',visibility);
+  root.removeEventListener('pagehide',hide);root.removeEventListener('pageshow',resume);media?.removeEventListener?.('change',changeMotion)}};
+ schedule();
+}
+function bindNode(g,n,point){
+ if(n.kind!=='note')return;
  function paint(){g.classList.toggle('graph-pinned',pinned(n.id))}
- paint();
- let move=null;
- const stop=e=>{if(!move||move.id!==e.pointerId)return;if(move.active){draggedAt=Date.now();pin(n.id,point);paint()}move=null;g.classList.remove('graph-moving');if(g.hasPointerCapture?.(e.pointerId))g.releasePointerCapture(e.pointerId);e.stopPropagation()};
+ function toggle(){if(pinned(n.id))unpin(n.id);else pin(n.id,point);
+  if(motion){motion.sim.setPinned(n.id,pinned(n.id));motion.schedule()}paint()}
+ paint();let move=null;
+ function graphPoint(e){
+  const ctm=world.getScreenCTM?.();
+  if(ctm){const p=map.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(ctm.inverse())}
+  const box=map.getBoundingClientRect();return {x:(e.clientX-box.left-tx)/scale,y:(e.clientY-box.top-ty)/scale};
+ }
+ function finish(success){
+  if(!move)return;
+  const m=move;move=null;cancelCurrentGrab=null;
+  if(m.active&&motion){
+   if(m.wasPinned&&!success){const old=settings.pins[n.id];if(old)motion.sim.drag(n.id,old.x,old.y)}
+   motion.sim.release(n.id);
+   if(m.wasPinned&&success)pin(n.id,point);
+   motion.schedule();draggedAt=Date.now();
+  }
+  g.classList.remove('graph-moving');if(g.hasPointerCapture?.(m.id))g.releasePointerCapture(m.id);paint()
+ }
  g.addEventListener('pointerdown',e=>{
-  if(e.button!==0||move)return;
-  if(e.shiftKey){if(pinned(n.id))unpin(n.id);else pin(n.id,point);paint();draggedAt=Date.now();e.stopPropagation();return}
-  move={id:e.pointerId,x:e.clientX,y:e.clientY,px:point.x,py:point.y,active:false};
-  g.setPointerCapture?.(e.pointerId);e.stopPropagation();
+  if(e.button!==0||move||cancelCurrentGrab||!motion||(e.pointerType==='touch'&&touches.size>1))return;
+  if(e.shiftKey){toggle();draggedAt=Date.now();e.stopPropagation();return}
+  const wp=graphPoint(e);
+  move={id:e.pointerId,x:e.clientX,y:e.clientY,ox:point.x-wp.x,oy:point.y-wp.y,wasPinned:pinned(n.id),active:false};
+  cancelCurrentGrab=()=>finish(false);g.setPointerCapture?.(e.pointerId);e.stopPropagation()
  });
  g.addEventListener('pointermove',e=>{
   if(!move||move.id!==e.pointerId)return;
+  if(e.pointerType==='touch'&&touches.has(e.pointerId))touches.set(e.pointerId,localPoint(e));
   e.stopPropagation();
-  const dx=e.clientX-move.x,dy=e.clientY-move.y;
-  if(!move.active&&Math.hypot(dx,dy)<6)return;
+  if(!move.active&&Math.hypot(e.clientX-move.x,e.clientY-move.y)<6)return;
   move.active=true;draggedAt=Date.now();g.classList.add('graph-moving');
-  point.x=move.px+dx/scale;point.y=move.py+dy/scale;g.setAttribute('transform','translate('+point.x+' '+point.y+')');
-  for(const [a,b,line] of edges){if(a===n.id){line.setAttribute('x1',point.x);line.setAttribute('y1',point.y)}if(b===n.id){line.setAttribute('x2',point.x);line.setAttribute('y2',point.y)}}
+  const wp=graphPoint(e);motion.sim.drag(n.id,wp.x+move.ox,wp.y+move.oy);motion.schedule()
  });
- g.addEventListener('pointerup',stop);g.addEventListener('pointercancel',stop);
- g.addEventListener('contextmenu',e=>{e.preventDefault();if(pinned(n.id))unpin(n.id);else pin(n.id,point);paint();toast(pinned(n.id)?'Узел закреплён':'Узел откреплён')});
- g.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='p'){e.preventDefault();if(pinned(n.id))unpin(n.id);else pin(n.id,point);paint()}});
+ for(const type of ['pointerup','pointercancel','lostpointercapture'])g.addEventListener(type,e=>{
+  if(move?.id!==e.pointerId)return;
+  if(type==='pointerup'&&move.active&&motion){const wp=graphPoint(e);motion.sim.drag(n.id,wp.x+move.ox,wp.y+move.oy)}
+  finish(type==='pointerup')
+ });
+ g.addEventListener('contextmenu',e=>{e.preventDefault();cancelGrab();toggle();toast(pinned(n.id)?'Узел закреплён':'Узел откреплён')});
+ g.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='p'&&!e.repeat){e.preventDefault();toggle()}})
 }
 function rebuild(){graphMode='';graphSizes='';draw()}
 function controls(){
@@ -59,8 +117,8 @@ function controls(){
  }
  const row=el('label','Цветовая схема'), select=el('select');row.className='field';
  for(const [value,title] of [['original','Темы / категории'],['purple','Фиолетовый'],['mono','Графитовый']]){const opt=el('option',title);opt.value=value;select.append(opt)}select.value=settings.palette;select.onchange=()=>{settings.palette=select.value;writeSettings();rebuild()};row.append(select);block.append(row);
- block.append(action('Открепить все узлы',()=>{settings.pins={};writeSettings();rebuild()},'quiet full'),el('p','Перетащи узел, чтобы закрепить. Правый клик / Shift+клик / клавиша P переключает закрепление. Настройки на этом устройстве.'));block.lastChild.className='autoHint';document.querySelector('#config .rightInner').append(block);
- const footer=document.querySelector('.graphfooter');if(footer?.firstElementChild)footer.firstElementChild.textContent='Нажми узел для заметки · перетащи для закрепления';
+ block.append(action('Открепить все узлы',()=>{settings.pins={};writeSettings();rebuild()},'quiet full'),el('p','Потяни заметку: связанные узлы последуют за ней. Правый клик / Shift+клик / клавиша P переключает закрепление. Настройки на этом устройстве.'));block.lastChild.className='autoHint';document.querySelector('#config .rightInner').append(block);
+ const footer=document.querySelector('.graphfooter');if(footer?.firstElementChild)footer.firstElementChild.textContent='Нажми узел для заметки · потяни, чтобы сдвинуть связанные узлы';
  const open=action('Canvas',openBoard,'quiet');open.id='boardOpen';open.title='Бесконечная визуальная доска';document.querySelector('#graphView .viewhead').append(open);
 }
 const emptyBoard=()=>({cards:[],arrows:[],view:{x:120,y:100,k:1}});
@@ -152,6 +210,6 @@ function openBoard(){
  if(!boardSaveFailed||!board)board=cleanBoard(read(boardKey(),emptyBoard()));dialog.showModal();renderBoard();
 }
 function init(){settings=safeSettings({...defaults,...read(storageName(),{})});controls()}
-const api={init,limit,bindNode,applyPins,nodeColor,settings:()=>settings,cleanBoard,endpoint,safeSettings};
+const api={init,limit,bindNode,startMotion,stopMotion,cancelGrab,applyPins,nodeColor,settings:()=>settings,cleanBoard,endpoint,safeSettings};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.BedrockGraphPlus=api;
 })(typeof globalThis==='object'?globalThis:this);

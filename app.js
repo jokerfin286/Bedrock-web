@@ -74,7 +74,7 @@ function renderFiles(){
  icons($('files'));
 }
 function setView(which){
- view=which;const g=which==='graph';$('graphView').hidden=!g;$('noteView').hidden=g;$('config').hidden=!g;$('backlinks').hidden=g;
+ view=which;const g=which==='graph';if(!g)BedrockGraphPlus.stopMotion();$('graphView').hidden=!g;$('noteView').hidden=g;$('config').hidden=!g;$('backlinks').hidden=g;
  $('graphTab').classList.toggle('selected',g);$('navGraph').classList.toggle('selected',g);$('noteTab').classList.toggle('selected',!g);
  syncNav();if(g)draw();else renderBacklinks()
 }
@@ -187,6 +187,7 @@ function boundsFit(){if(view!=='graph')return;const w=map.clientWidth,h=map.clie
 }
 function draw(){
  if(view!=='graph')return;
+ BedrockGraphPlus.stopMotion();
  if(scope&&!byId(scope))scope='';
  const {keep,es,nn,inferred,total,edgeTotal}=model();rendered=keep;const sig=JSON.stringify([keep.map(n=>[n.id,n.folder,n.group]),es,scope]);if(sig!==graphMode){coords=positions(keep,es);graphMode=sig}
  $('edges').replaceChildren();$('nodes').replaceChildren();$('legend').replaceChildren();
@@ -195,7 +196,7 @@ function draw(){
  $('local').disabled=!byId(current);$('global').classList.toggle('selected',!scope);$('local').classList.toggle('selected',!!scope);$('depthWrap').hidden=!scope;
  for(const f of new Set(keep.filter(n=>n.kind==='note').map(n=>n.group??n.folder))){let l=el('span'),i=el('i');i.style.setProperty('--color',keep.find(n=>(n.group??n.folder)===f&&n.kind==='note').color);l.append(i,document.createTextNode(f||'Без категории'));$('legend').append(l)}
  if(autos){const l=el('span'),i=el('i');i.className='autoLegend';l.append(i,document.createTextNode('Автосвязь'));$('legend').append(l)}
- const nodeEls=new Map(), edgeEls=[], labelBoxes=[];
+ const nodeEls=new Map(), edgeEls=[], labelBoxes=[], radii=new Map();
  for(const [a,b] of es){const p=coords.get(a),q=coords.get(b),line=svg('line',{x1:p.x,y1:p.y,x2:q.x,y2:q.y,class:'edge'});const reason=inferred.get(BedrockAuto.pair(a,b));if(reason){const tt=svg('title',{});tt.textContent=reason;line.classList.add('autoEdge');line.append(tt)}edgeEls.push([a,b,line]);$('edges').append(line)}
  for(const n of keep){let p=coords.get(n.id),r=(Math.min(15,5.5+Math.sqrt(nn.get(n.id).size)*2.5)+(n.id===scope?2:0))*BedrockGraphPlus.settings().radius;
  let g=svg('g',{class:'node'+(n.kind==='note'&&nn.get(n.id).size>=Math.max(3,Math.ceil(es.length/Math.max(keep.length,1)*2))?' hubNode':''),transform:'translate('+p.x+' '+p.y+')',tabindex:'0',role:'button','aria-label':n.label}),h=svg('circle',{r:r+6,fill:n.color,class:'halo'}),c=svg('circle',{r,fill:n.kind==='missing'?'#27202f':n.color,stroke:n.color,'stroke-width':n.kind==='missing'?2:1,'stroke-dasharray':n.kind==='missing'?'3 3':'none'}),t=svg('text',{x:0,y:r+15});t.textContent=n.label.length>26?n.label.slice(0,24)+'…':n.label;
@@ -204,7 +205,8 @@ function draw(){
  const go=()=>{if(n.kind==='note')openNote(n.id);else if(n.kind==='missing')newNote(n.label);else{$('graphSearch').value=n.label;draw()}};
  const hover=on=>{for(const [id,e] of nodeEls)e.classList.toggle('dim',on&&n.id!==id&&!nn.get(n.id).has(id));for(const [a,b,e] of edgeEls)e.classList.toggle('dim',on&&a!==n.id&&b!==n.id)};
  g.onclick=()=>{if(Date.now()-draggedAt>420)go()};g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}};g.onmouseenter=()=>hover(true);g.onmouseleave=()=>hover(false);g.onfocus=()=>hover(true);g.onblur=()=>hover(false);
- g.append(details,h,c,t);$('nodes').append(g);nodeEls.set(n.id,g);BedrockGraphPlus.bindNode(g,n,p,edgeEls)}
+ g.append(details,h,c,t);$('nodes').append(g);nodeEls.set(n.id,g);radii.set(n.id,r);BedrockGraphPlus.bindNode(g,n,p)}
+ BedrockGraphPlus.startMotion(coords,nodeEls,edgeEls,radii);
  if(sig!==graphSizes){graphSizes=sig;boundsFit()}else if(!scale)boundsFit()
 }
 function zoom(f,x=map.clientWidth/2,y=map.clientHeight/2){let newK=Math.min(5,Math.max(.06,scale*f));tx=x-(x-tx)*newK/scale;ty=y-(y-ty)*newK/scale;scale=newK;transform()}
@@ -212,11 +214,18 @@ map.addEventListener('wheel',e=>{e.preventDefault();let b=map.getBoundingClientR
 const touches=new Map();let changedByTouch=false;
 function gesturePair(items){const [a,b]=items;return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)}}
 function localPoint(e){const b=map.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top}}
-map.onpointerdown=e=>{
- if(e.pointerType==='touch'){
-  if(!touches.size)changedByTouch=false;
-  touches.set(e.pointerId,localPoint(e));if(touches.size>=2){changedByTouch=true;draggedAt=Date.now();map.classList.add('grabbing')}return
+// Register all fingers before nodes capture their own drags, so pinch works over a note.
+map.addEventListener('pointerdown',e=>{
+ if(e.pointerType!=='touch')return;
+ if(!touches.size)changedByTouch=false;
+ touches.set(e.pointerId,localPoint(e));
+ if(touches.size>=2){
+  changedByTouch=true;draggedAt=Date.now();BedrockGraphPlus.cancelGrab();map.classList.add('grabbing');
+  for(const id of touches.keys())if(!map.hasPointerCapture?.(id))map.setPointerCapture?.(id);
  }
+},true);
+map.onpointerdown=e=>{
+ if(e.pointerType==='touch')return;
  if(e.button!==0||e.target.closest('.node'))return;
  drag={id:e.pointerId,x:e.clientX,y:e.clientY,tx,ty};map.setPointerCapture(e.pointerId);map.classList.add('grabbing')
 };
