@@ -20,7 +20,7 @@ function infer(notes,ignored=[]){
  const short=new Set(notes.flatMap(n=>raw(n.title)).filter(w=>w.length===3&&/^[\p{L}]+$/u.test(w)&&!stop.has(w)));
  const reject=new Set(ignored), byTitle=new Map(notes.map(n=>[titlekey(n.title),n])), items=[], index=new Map(), manual=new Set();
  for(const n of notes){
-  for(const a of String(n.body||'').matchAll(/\[\[([^\]\n]+)\]\]/g)){const x=byTitle.get(titlekey(a[1].split('|')[0]));if(x&&x.id!==n.id)manual.add(pair(n.id,x.id))}
+  for(const a of String(n.body||'').matchAll(/\[\[([^\]\n]+)\]\]/g)){const rawTarget=titlekey(a[1].split('|')[0]);const x=byTitle.get(rawTarget)||byTitle.get(rawTarget.split('#')[0].trim());if(x&&x.id!==n.id)manual.add(pair(n.id,x.id))}
   const body=tidy(n.body), heading=dict(tokens(n.title,short)), terms=dict(tokens(n.title+' '+body,short)), full=' '+raw(n.title+' '+body).slice(0,6000).join(' ')+' ', titleRaw=raw(n.title);
   const titlePhrase=titleRaw.length<=8&&titleRaw.join('').length>=3&&heading.size? ' '+titleRaw.join(' ')+' ':null;
   const x={n,heading,terms,full,titlePhrase,i:items.length};items.push(x);
@@ -60,17 +60,39 @@ function infer(notes,ignored=[]){
   const a=r.a.n.id,b=r.b.n.id,k=pair(a,b);
   if(reject.has(k)||manual.has(k))continue;
   r.common.sort((x,y)=>y.score-x.score);
-  const top=r.common.slice(0,5), strength=top.reduce((s,t)=>s+t.score,0), grounded=top.some(t=>t.title), strong=top[0];
+  const top=r.common.slice(0,5), strength=top.reduce((s,t)=>s+t.score,0), grounded=top.some(t=>t.title);
   const related=grounded ? (top.length>=2&&strength>=2.6) : (top.length>=3&&strength>=3.0);
   if(!r.exact&&!related&&!r.sem)continue;
-  output.push({a,b,k,score:(r.exact?20:0)+strength+(r.sem?.score||0),reason:r.exact?'Упоминание названия: '+r.exact:related?'Общие слова: '+top.slice(0,3).map(t=>t.word).join(', '):'Смысл: '+[...r.sem.concepts,...r.sem.themes].slice(0,3).join(', ')});
+  // The sidebar may offer broad semantic matches; the overview is deliberately quieter.
+  // A folder, a common topic, or a boilerplate vocabulary alone is not evidence.
+  const rare=top.filter(t=>(index.get(stem(t.word))?.length||Infinity)<=Math.max(2,Math.ceil(items.length*.18)));
+  const graphCandidate=!!r.exact||(rare.length>=2&&grounded)||(rare.length>=3&&strength>=6)||(r.sem?.concepts?.length>=2&&rare.length>=1);
+  output.push({a,b,k,graphCandidate,score:(r.exact?20:0)+strength+(r.sem?.score||0),reason:r.exact?'Упоминание названия: '+r.exact:related?'Общие слова: '+top.slice(0,3).map(t=>t.word).join(', '):'Смысл: '+[...r.sem.concepts,...r.sem.themes].slice(0,3).join(', ')});
  }
  const neural=(root.BedrockNeural?.edges(notes,ignored)||[]).filter(e=>!reject.has(e.k)&&!manual.has(e.k));
- const existing=new Map(output.map(e=>[e.k,e]));for(const e of neural){const prev=existing.get(e.k);if(prev){prev.score+=e.score;prev.reason+=' · '+e.reason}else output.push(e)}
+ const existing=new Map(output.map(e=>[e.k,e]));for(const e of neural){const prev=existing.get(e.k);if(prev){prev.score+=e.score;prev.reason+=' · '+e.reason;if(e.score>=10)prev.graphCandidate=true}else output.push({...e,graphCandidate:e.score>=10})}
  output.sort((a,b)=>b.score-a.score||a.k.localeCompare(b.k));const count=new Map();
  return output.filter(x=>{const a=count.get(x.a)||0,b=count.get(x.b)||0;if(a>=6||b>=6)return false;count.set(x.a,a+1);count.set(x.b,b+1);return true});
 }
-const api={infer,pair};
+// Draw a small forest between real note components, not every candidate from the
+// suggestions panel. The explicit graph itself is never reduced or rewritten.
+function sparse(notes,manualEdges,suggestions){
+ const parents=new Map(notes.map(n=>[n.id,n.id])),size=new Map(),used=new Set(),out=[];let componentCount=parents.size;
+ function root(id){let p=id;while(parents.get(p)!==p)p=parents.get(p);while(id!==p){const next=parents.get(id);parents.set(id,p);id=next}return p}
+ function join(a,b){if(!parents.has(a)||!parents.has(b))return false;
+  let x=root(a),y=root(b);if(x===y)return false;
+  if((size.get(x)||1)<(size.get(y)||1))[x,y]=[y,x];
+  parents.set(y,x);size.set(x,(size.get(x)||1)+(size.get(y)||1));componentCount--;return true}
+ for(const [a,b] of manualEdges)join(a,b);
+ if(componentCount<2)return out;
+ const budget=Math.ceil(notes.length/5);
+ for(const e of typeof suggestions==='function'?suggestions():suggestions){if(out.length>=budget)break;
+  if(e.graphCandidate!==true||used.has(e.a)||used.has(e.b)||!join(e.a,e.b))continue;
+  used.add(e.a);used.add(e.b);out.push(e);
+ }
+ return out;
+}
+const api={infer,pair,sparse};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.BedrockAuto=api;
 })(typeof globalThis==='object'?globalThis:this);

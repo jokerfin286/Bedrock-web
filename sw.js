@@ -1,6 +1,6 @@
 /* Bedrock public offline shell. Change VERSION whenever release assets change. */
 'use strict';
-const VERSION='2.4.4';
+const VERSION='2.5.0';
 const ROOT=new URL(self.registration.scope);
 const PREFIX='bedrock-web:'+ROOT.pathname+':';
 const CACHE=PREFIX+VERSION;

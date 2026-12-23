@@ -129,3 +129,4 @@ dialog::backdrop{background:#191b34a0;backdrop-filter:blur(4px)}
 .searchReason{width:100%;margin-left:24px;color:var(--muted);font-size:.72rem;white-space:normal}
 .node.hubNode .halo{opacity:.42;stroke:currentColor;stroke-width:1.5;stroke-dasharray:3 3}
 @media (prefers-reduced-motion:no-preference){.node{animation:bedrockAppear .32s ease-out;transition:opacity .2s ease}.edge{animation:bedrockAppear .4s ease-out;transition:opacity .2s ease}@keyframes bedrockAppear{from{opacity:0}to{opacity:1}}}
+#cloudOpen{margin-left:auto;max-width:48%;min-height:36px;font-size:12px;white-space:nowrap}#cloudOpen span{overflow:hidden;text-overflow:ellipsis}

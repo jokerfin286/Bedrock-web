@@ -1,7 +1,10 @@
 /* Bedrock 2.2 graph controls and local visual board; no network access. */
 (function(root){
 'use strict';
-const defaults={spacing:1,physics:1,radius:1,palette:'original',pins:{}};
+const defaults={spacing:1,physics:1,radius:1,palette:'original',pins:{},hiddenNotes:[],priorityNotes:[]};
+const NOTE_MIME='application/x-bedrock-graph-note';
+const validId=id=>typeof id==='string'&&id.length>0&&id.length<=256;
+const idList=(a,max)=>Array.isArray(a)?[...new Set(a.filter(validId))].slice(0,max):[];
 const storageName=()=>KEY+'.graph.v2';
 const boardKey=()=>KEY+'.canvas.v1';
 function read(key,fallback){try{const x=JSON.parse(localStorage.getItem(key));return x&&typeof x==='object'?x:fallback}catch{return fallback}}
@@ -13,7 +16,7 @@ function safeSettings(x){
  // Keep pins and all numeric preferences, and respect explicit palette choices after this release.
  const palettes=['neutral','original','purple','mono'];
  const palette=(Number(x.styleVersion||0)<2&&x.palette==='neutral')||!palettes.includes(x.palette)?'original':x.palette;
- return {styleVersion:2,spacing:cap(Number(x.spacing)||1,.55,2),physics:cap(Number(x.physics)||0,0,2),radius:cap(Number(x.radius)||1,.6,1.8),palette,pins:Object.fromEntries(Object.entries(x.pins||{}).filter(([id,p])=>id.length<256&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<100000&&Math.abs(p.y)<100000).slice(0,2500))};
+ return {styleVersion:2,spacing:cap(Number(x.spacing)||1,.55,2),physics:cap(Number(x.physics)||0,0,2),radius:cap(Number(x.radius)||1,.6,1.8),palette,hiddenNotes:idList(x.hiddenNotes,20000),priorityNotes:idList(x.priorityNotes,64),pins:Object.fromEntries(Object.entries(x.pins||{}).filter(([id,p])=>id.length<256&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<100000&&Math.abs(p.y)<100000).slice(0,2500))};
 }
 function writeSettings(){try{localStorage.setItem(storageName(),JSON.stringify(settings));return true}catch{toast('Не удалось сохранить настройки графа');return false}}
 function pin(id,p){settings.pins[id]={x:p.x,y:p.y};writeSettings()}
@@ -21,14 +24,117 @@ function unpin(id){delete settings.pins[id];writeSettings()}
 function pinned(id){return Object.prototype.hasOwnProperty.call(settings.pins,id)}
 function applyPins(positions){for(const [id,p] of positions){if(pinned(id)){p.x=settings.pins[id].x;p.y=settings.pins[id].y}}return positions}
 function nodeColor(original){return settings.palette==='neutral'?'var(--graph-node, #969696)':settings.palette==='purple'?'#9b80e8':settings.palette==='mono'?'#7b9ba8':original}
+// Membership is a display preference, not vault content. Hiding must never edit a note or its links.
+let hidden=new Set();
+let fileDragId='',removeZone=null,dropStage=null,dragFiles=null;
+const isHidden=id=>hidden.has(id);
+function setHidden(id,hide){
+ if(!validId(id))return false;
+ const was=hidden.has(id),old=settings.hiddenNotes,priority=settings.priorityNotes;
+ // Keeping an explicitly added note near the front matters for a vault over the 400-node draw budget.
+ if(hide)hidden.add(id);else hidden.delete(id);
+ settings.hiddenNotes=[...hidden];settings.priorityNotes=(hide?[]:[id]).concat(priority.filter(x=>x!==id)).slice(0,64);
+ if(writeSettings())return true;
+ if(was)hidden.add(id);else hidden.delete(id);
+ settings.hiddenNotes=old;settings.priorityNotes=priority;return false
+}
 function limit(keep,es,nn,vicinity,scopeId,maxNodes=400,maxEdges=3000){
  const total=keep.length;
  if(keep.length>maxNodes){
   if(vicinity){const order=new Map([...vicinity].map((id,i)=>[id,i]));keep=keep.slice().sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity)).slice(0,maxNodes)}
-  else keep=keep.slice().sort((a,b)=>(b.id===scopeId)-(a.id===scopeId)||(nn.get(b.id)?.size||0)-(nn.get(a.id)?.size||0)||String(a.id).localeCompare(String(b.id))).slice(0,maxNodes);
+  else {
+   const rank=(a,b)=>(nn.get(b.id)?.size||0)-(nn.get(a.id)?.size||0)||String(a.id).localeCompare(String(b.id));
+   const candidates=new Map(keep.map(n=>[n.id,n])),picked=[],used=new Set();
+   for(const id of [scopeId,...settings.priorityNotes]){
+    if(candidates.has(id)&&!used.has(id)&&picked.length<maxNodes){picked.push(candidates.get(id));used.add(id)}
+   }
+   const groups=new Map(),other=[];
+   for(const n of keep)if(!used.has(n.id)){
+    if(n.kind&&n.kind!=='note'){other.push(n);continue}
+    const k=n.folder||'';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(n)
+   }
+   let active=[...groups].sort(([a],[b])=>a.localeCompare(b)).map(([,arr])=>arr.sort(rank));
+   for(let i=0;active.length&&picked.length<maxNodes;i++){
+    const next=[];for(const group of active){if(picked.length>=maxNodes)break;picked.push(group[i]);if(group.length>i+1)next.push(group)}active=next
+   }
+   if(picked.length<maxNodes)picked.push(...other.sort(rank).slice(0,maxNodes-picked.length));keep=picked
+  }
  }
  const allowed=new Set(keep.map(x=>x.id)),visible=es.filter(([a,b])=>allowed.has(a)&&allowed.has(b));
  return {keep,es:visible.slice(0,maxEdges),total,edgeTotal:visible.length};
+}
+let shownIds=null;
+function offGraph(id){return isHidden(id)||(view==='graph'&&shownIds!==null&&!shownIds.has(id))}
+function syncRows(nodes){
+ shownIds=new Set(nodes.map(n=>n.id));
+ for(const row of document.querySelectorAll('#files .br-graph-file-row .file[data-note-id]')){const n=byId(row.dataset.noteId);if(n&&row.nextElementSibling)paintRow(row.nextElementSibling,n)}
+}
+function paintRow(btn,n){
+ const outside=offGraph(n.id);btn.textContent=outside?'+':'−';
+ btn.title=(outside?'Добавить на граф: ':'Убрать с графа: ')+n.title;
+ btn.setAttribute('aria-label',btn.title);btn.setAttribute('data-outside',String(outside));
+}
+function appendFileRow(parent,button,n){
+ const row=el('div');row.className='br-graph-file-row';button.dataset.noteId=n.id;button.draggable=true;
+ const toggle=action('',()=>{if(offGraph(n.id))showNote(n.id);else hideNote(n.id);paintRow(toggle,n)},'br-graph-toggle');
+ paintRow(toggle,n);row.append(button,toggle);parent.append(row);
+ button.addEventListener('dragstart',e=>{
+  if(!e.dataTransfer||!byId(n.id))return;
+  fileDragId=n.id;e.dataTransfer.setData(NOTE_MIME,n.id);e.dataTransfer.effectAllowed='copy';
+  if(view!=='graph')setView('graph');dropStage?.classList.add('br-can-drop')
+ });
+ button.addEventListener('dragend',clearFileDrag)
+}
+function clearFileDrag(){fileDragId='';dropStage?.classList.remove('br-can-drop','br-drop-over')}
+function refreshRows(id){
+ const n=byId(id);if(!n)return;
+ for(const btn of document.querySelectorAll('#files .br-graph-file-row .file[data-note-id]'))if(btn.dataset.noteId===id){
+  const toggle=btn.nextElementSibling;if(toggle)paintRow(toggle,n)
+ }
+}
+function hideNote(id){
+ const n=byId(id);if(!n||!setHidden(id,true))return false;
+ if(scope===id)scope='';
+ refreshRows(id);if(view==='graph')draw();toast('«'+n.title+'» убрана с графа. Заметка осталась в списке.');return true
+}
+function showNote(id,pointer){
+ const n=byId(id);if(!n||!setHidden(id,false))return false;
+ const old=view==='graph'&&pointer?{scale,tx,ty}:null;
+ // An explicit add should work even if a different local neighborhood, folder or query is selected.
+ if(scope||!rendered.some(n=>n.id===id)){scope='';$('graphSearch').value='';$('graphFolder').value='';$('showUnlinked').checked=true}
+ closeSheets();setView('graph');refreshRows(id);
+ if(old){scale=old.scale;tx=old.tx;ty=old.ty;transform()}
+ if(pointer&&motion&&coords.has(id)){
+  const point=worldPoint(pointer);
+  motion.sim.drag(id,point.x,point.y);motion.sim.release(id);
+  if(pinned(id))pin(id,point);motion.schedule()
+ }else if(!pointer)boundsFit();
+ toast('«'+n.title+'» на графе.');return true
+}
+function worldPoint(e){
+ const ctm=world.getScreenCTM?.();
+ if(ctm){const p=map.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(ctm.inverse())}
+ const box=map.getBoundingClientRect();return {x:(e.clientX-box.left-tx)/scale,y:(e.clientY-box.top-ty)/scale}
+}
+function validDrag(e){return fileDragId&&Array.from(e.dataTransfer?.types||[]).includes(NOTE_MIME)}
+function initTransfers(){
+ dropStage=$('stage');dragFiles=$('files');
+ removeZone=el('span','Сюда, чтобы убрать с графа');removeZone.id='br-graph-remove-zone';removeZone.hidden=true;removeZone.setAttribute('aria-hidden','true');dropStage.append(removeZone);
+ dropStage.addEventListener('dragover',e=>{if(validDrag(e)){e.preventDefault();e.dataTransfer.dropEffect='copy';dropStage.classList.add('br-drop-over')}});
+ dropStage.addEventListener('dragleave',e=>{if(!dropStage.contains(e.relatedTarget))dropStage.classList.remove('br-drop-over')});
+ dropStage.addEventListener('drop',e=>{
+  if(!validDrag(e))return;e.preventDefault();
+  const id=e.dataTransfer.getData(NOTE_MIME);if(id===fileDragId&&byId(id))showNote(id,e);clearFileDrag()
+ });
+ root.addEventListener('blur',clearFileDrag);
+}
+function removeTargets(on){
+ if(removeZone){removeZone.hidden=!on;if(!on)removeZone.classList.remove('br-drop-over')}
+ dragFiles?.classList.toggle('br-can-remove',on)
+}
+function inRemoveTarget(e){
+ const at=document.elementFromPoint?.(e.clientX,e.clientY);
+ return !!at&&!!(removeZone?.contains(at)||dragFiles?.contains(at))
 }
 let motion=null, cancelCurrentGrab=null;
 // One live controller per graph view. No storage writes in the animation loop.
@@ -177,11 +283,6 @@ function bindNode(g,n,point){
  function toggle(){if(pinned(n.id))unpin(n.id);else pin(n.id,point);
   if(motion){motion.sim.setPinned(n.id,pinned(n.id));motion.schedule()}paint()}
  paint();let move=null;
- function graphPoint(e){
-  const ctm=world.getScreenCTM?.();
-  if(ctm){const p=map.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(ctm.inverse())}
-  const box=map.getBoundingClientRect();return {x:(e.clientX-box.left-tx)/scale,y:(e.clientY-box.top-ty)/scale};
- }
  function finish(success){
   if(!move)return;
   const m=move;move=null;cancelCurrentGrab=null;
@@ -191,12 +292,12 @@ function bindNode(g,n,point){
    if(m.wasPinned&&success)pin(n.id,point);
    motion.schedule();draggedAt=Date.now();
   }
-  g.classList.remove('graph-moving');if(g.hasPointerCapture?.(m.id))g.releasePointerCapture(m.id);paint()
+  removeTargets(false);g.classList.remove('graph-moving');if(g.hasPointerCapture?.(m.id))g.releasePointerCapture(m.id);paint()
  }
  g.addEventListener('pointerdown',e=>{
   if(e.button!==0||move||cancelCurrentGrab||!motion||(e.pointerType==='touch'&&touches.size>1))return;
   if(e.shiftKey){toggle();draggedAt=Date.now();e.stopPropagation();return}
-  const wp=graphPoint(e);
+  const wp=worldPoint(e);
   move={id:e.pointerId,x:e.clientX,y:e.clientY,ox:point.x-wp.x,oy:point.y-wp.y,wasPinned:pinned(n.id),active:false};
   cancelCurrentGrab=()=>finish(false);g.setPointerCapture?.(e.pointerId);e.stopPropagation()
  });
@@ -205,16 +306,18 @@ function bindNode(g,n,point){
   if(e.pointerType==='touch'&&touches.has(e.pointerId))touches.set(e.pointerId,localPoint(e));
   e.stopPropagation();
   if(!move.active&&Math.hypot(e.clientX-move.x,e.clientY-move.y)<6)return;
-  move.active=true;draggedAt=Date.now();g.classList.add('graph-moving');
-  const wp=graphPoint(e);motion.sim.drag(n.id,wp.x+move.ox,wp.y+move.oy);motion.schedule()
+  if(!move.active)removeTargets(true);move.active=true;draggedAt=Date.now();g.classList.add('graph-moving');
+  removeZone?.classList.toggle('br-drop-over',inRemoveTarget(e));
+  const wp=worldPoint(e);motion.sim.drag(n.id,wp.x+move.ox,wp.y+move.oy);motion.schedule()
  });
  for(const type of ['pointerup','pointercancel','lostpointercapture'])g.addEventListener(type,e=>{
   if(move?.id!==e.pointerId)return;
-  if(type==='pointerup'&&move.active&&motion){const wp=graphPoint(e);motion.sim.drag(n.id,wp.x+move.ox,wp.y+move.oy)}
+  if(type==='pointerup'&&move.active&&inRemoveTarget(e)){finish(false);hideNote(n.id);return}
+  if(type==='pointerup'&&move.active&&motion){const wp=worldPoint(e);motion.sim.drag(n.id,wp.x+move.ox,wp.y+move.oy)}
   finish(type==='pointerup')
  });
  g.addEventListener('contextmenu',e=>{e.preventDefault();cancelGrab();toggle();toast(pinned(n.id)?'Узел закреплён':'Узел откреплён')});
- g.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='p'&&!e.repeat){e.preventDefault();toggle()}})
+ g.addEventListener('keydown',e=>{if(e.key==='Delete'&&!e.repeat){e.preventDefault();hideNote(n.id);return}if(e.key.toLowerCase()==='p'&&!e.repeat){e.preventDefault();toggle()}})
 }
 function rebuild(){graphMode='';graphSizes='';draw()}
 function controls(){
@@ -224,8 +327,8 @@ function controls(){
  }
  const row=el('label','Цветовая схема'), select=el('select');row.className='field';
  for(const [value,title] of [['neutral','Нейтральная'],['original','Темы / категории'],['purple','Фиолетовый'],['mono','Графитовый']]){const opt=el('option',title);opt.value=value;select.append(opt)}select.value=settings.palette;select.onchange=()=>{settings.palette=select.value;writeSettings();rebuild()};row.append(select);block.append(row);
- block.append(action('Открепить все узлы',()=>{settings.pins={};writeSettings();rebuild()},'quiet full'),el('p','Потяни заметку: связанные узлы последуют за ней. Правый клик / Shift+клик / клавиша P переключает закрепление. Настройки на этом устройстве.'));block.lastChild.className='autoHint';document.querySelector('#config .rightInner').append(block);
- const footer=document.querySelector('.graphfooter');if(footer?.firstElementChild)footer.firstElementChild.textContent='Нажми узел для заметки · потяни, чтобы сдвинуть связанные узлы';
+ block.append(action('Открепить все узлы',()=>{settings.pins={};writeSettings();rebuild()},'quiet full'),el('p','Потяни заметку: связанные узлы последуют за ней. Правый клик / Shift+клик / P: закрепление. Чтобы убрать узел, перетащи его в список или на подсказку «Убрать с графа». В списке доступны кнопки +/−. Заметки не удаляются. Настройки на этом устройстве.'));block.lastChild.className='autoHint';document.querySelector('#config .rightInner').append(block);
+ const footer=document.querySelector('.graphfooter');if(footer?.firstElementChild)footer.firstElementChild.textContent='Перетащи заметку из списка на граф или верни узел в список';
  const open=action('Canvas',openBoard,'quiet');open.id='boardOpen';open.title='Бесконечная визуальная доска';document.querySelector('#graphView .viewhead').append(open);
 }
 const emptyBoard=()=>({cards:[],arrows:[],view:{x:120,y:100,k:1}});
@@ -316,7 +419,7 @@ function openBoard(){
  }
  if(!boardSaveFailed||!board)board=cleanBoard(read(boardKey(),emptyBoard()));dialog.showModal();renderBoard();
 }
-function init(){settings=safeSettings({...defaults,...read(storageName(),{})});controls()}
-const api={init,limit,layoutLabels,wrapLabel,refreshLabels,attentionLabel,bindNode,startMotion,stopMotion,cancelGrab,applyPins,nodeColor,settings:()=>settings,cleanBoard,endpoint,safeSettings};
+function init(){settings=safeSettings({...defaults,...read(storageName(),{})});hidden=new Set(settings.hiddenNotes);initTransfers();controls()}
+const api={init,limit,syncRows,isHidden,setHidden,appendFileRow,hideNote,showNote,layoutLabels,wrapLabel,refreshLabels,attentionLabel,bindNode,startMotion,stopMotion,cancelGrab,applyPins,nodeColor,settings:()=>settings,cleanBoard,endpoint,safeSettings};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.BedrockGraphPlus=api;
 })(typeof globalThis==='object'?globalThis:this);

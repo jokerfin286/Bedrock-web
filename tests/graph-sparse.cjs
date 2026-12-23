@@ -1,0 +1,24 @@
+/* node tests/graph-sparse.cjs [app-directory]; sanitized note fixtures only. */
+'use strict';
+const assert=require('node:assert/strict'),path=require('node:path');
+const base=path.resolve(process.argv[2]||path.join(__dirname,'..')),auto=require(path.join(base,'auto-links.js'));
+const rows=Array.from({length:41},(_,i)=>({id:'i'+i,title:'Разработка '+i,body:'Общий проект. Разработка программного продукта.'}));
+const edge=(i,j,grounded=true)=>({a:'i'+i,b:'i'+j,k:auto.pair('i'+i,'i'+j),graphCandidate:grounded});
+const pairs=[];for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++)pairs.push(edge(i,j));
+assert.equal(auto.sparse(rows,[],auto.infer(rows)).length,0,'only boilerplate and identical broad theme');
+const manual=[['i0','i1'],['i1','i2']],before=JSON.stringify(manual);
+const keep=auto.sparse(rows,manual,[edge(0,2),edge(1,2),edge(0,4,false),...pairs]);
+assert.equal(keep.length,Math.ceil(rows.length/5),'global overlay bound');
+assert.equal(new Set(keep.flatMap(e=>[e.a,e.b])).size,2*keep.length,'no automatic hubs');
+assert(!keep.some(e=>[e.a,e.b].every(k=>['i0','i1','i2'].includes(k))),'no cycles through manually connected notes');
+assert.equal(JSON.stringify(manual),before,'manual edges must not be changed');
+assert.equal(auto.sparse(rows,rows.slice(1).map(n=>['i0',n.id]),pairs).length,0,'hand-linked connected project unchanged');
+assert.deepEqual(auto.sparse(rows,rows.slice(1).map(n=>['i0',n.id]),()=>{throw Error('needless full-text scan')}),[],'fully connected manual graph skips candidate generation');
+assert.deepEqual(auto.sparse(rows,[],[edge(0,1,false)]),[],'broad sidebar candidates not promoted');
+assert.deepEqual(auto.sparse(rows.slice(5,12),[],[edge(0,5),edge(5,6)]),[edge(5,6)],'out-of-view notes do not use slots');
+const small=[{id:'one',title:'Лимонная роща',body:'Деревья рядом с берегом.'},{id:'two',title:'Дневник экспедиции',body:'Отдельная остановка: лимонная роща.'},{id:'three',title:'Рецепты',body:''}];
+assert.equal(auto.sparse(small,[],auto.infer(small)).length,1,'meaningful textual reference is visible');
+assert.equal(auto.sparse(small,[],auto.infer(small,[auto.pair('one','two')])).length,0,'dismissed suggestion stays dismissed');
+small[1].body+=' [[Лимонная роща#Плоды|растения]]';
+assert(!auto.infer(small).some(e=>e.k===auto.pair('one','two')),'heading/alias manual reference remains manual');
+console.log('PASS sparse graph: explicit precedence, cycle prevention, endpoint and total budgets, multiple components, confidence, ignored links, visible-note scope');

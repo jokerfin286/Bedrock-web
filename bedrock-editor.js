@@ -60,7 +60,7 @@ $('remove').onclick=()=>{
 let pageBudget=300,prevQuery='';
 renderFiles=function(){
  const q=norm($('search').value);if(q!==prevQuery){pageBudget=300;prevQuery=q}
- if(q){const matches=BedrockSemantic.search(q,D.notes,relationships()),root=$('files');root.replaceChildren();$('fileCount').textContent=matches.length;for(const m of matches.slice(0,pageBudget)){const n=byId(m.id);if(!n)continue;const b=namedButton(n.title,'file',()=>openNote(n.id),n.id===current?'file selected':'file');b.classList.add('searchResult');if(m.reason){const reason=el('small',m.reason);reason.className='searchReason';b.append(reason)}root.append(b)}if(!matches.length)root.append(el('p','Ничего не найдено.'));if(matches.length>pageBudget)root.append(action('Показать ещё',()=>{pageBudget+=300;renderFiles()},'quiet full'));icons(root);return}
+ if(q){const matches=BedrockSemantic.search(q,D.notes,relationships()),root=$('files');root.replaceChildren();$('fileCount').textContent=matches.length;for(const m of matches.slice(0,pageBudget)){const n=byId(m.id);if(!n)continue;const b=namedButton(n.title,'file',()=>openNote(n.id),n.id===current?'file selected':'file');b.classList.add('searchResult');if(m.reason){const reason=el('small',m.reason);reason.className='searchReason';b.append(reason)}BedrockGraphPlus.appendFileRow(root,b,n)}if(!matches.length)root.append(el('p','Ничего не найдено.'));if(matches.length>pageBudget)root.append(action('Показать ещё',()=>{pageBudget+=300;renderFiles()},'quiet full'));icons(root);return}
  const tree=new Map(), ensure=(parent,name,path)=>{if(!parent.has(name))parent.set(name,{name,path,children:new Map(),notes:[]});return parent.get(name)};
  const paths=new Map();
  for(const folder of [...D.folders,...D.notes.map(n=>n.folder)])if(folder){
@@ -76,7 +76,7 @@ renderFiles=function(){
   if(!n.path&&!n.notes.length&&!n.children.size)return;
   const closed=collapsed.has(n.path), heading=namedButton((closed?'▸ ':'▾ ')+n.name,'folder',()=>{closed?collapsed.delete(n.path):collapsed.add(n.path);renderFiles()},'folder');heading.title=n.path||n.name;heading.setAttribute('aria-expanded',String(!closed));heading.style.paddingInlineStart=(8+Math.min(depth,7)*11)+'px';
   const dot=el('i');dot.style.setProperty('--color',color(n.path));heading.append(dot);fileRoot.append(heading);visible++;if(closed)return;
-  for(const note of n.notes.slice().sort((a,b)=>a.title.localeCompare(b.title,'ru'))){if(visible>=pageBudget){truncated=true;break}const b=namedButton((state.bookmarks.includes(note.id)?'☆ ':'')+note.title,'file',()=>openNote(note.id),note.id===current?'file selected':'file');b.title=note.title;b.style.paddingInlineStart=(25+Math.min(depth,7)*11)+'px';fileRoot.append(b);visible++}
+  for(const note of n.notes.slice().sort((a,b)=>a.title.localeCompare(b.title,'ru'))){if(visible>=pageBudget){truncated=true;break}const b=namedButton((state.bookmarks.includes(note.id)?'☆ ':'')+note.title,'file',()=>openNote(note.id),note.id===current?'file selected':'file');b.title=note.title;b.style.paddingInlineStart=(25+Math.min(depth,7)*11)+'px';BedrockGraphPlus.appendFileRow(fileRoot,b,note);visible++}
   for(const child of [...n.children.values()].sort((a,b)=>a.name.localeCompare(b.name,'ru')))renderNode(child,depth+1);
  }
  for(const node of [...tree.values()].sort((a,b)=>a.name.localeCompare(b.name,'ru')))renderNode(node,0);if(truncated)fileRoot.append(action('Показать ещё',()=>{pageBudget+=300;renderFiles()},'quiet full'));icons(fileRoot)
