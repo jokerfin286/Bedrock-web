@@ -34,6 +34,10 @@ async function ctxFor(opts={}){const c=await browser.newContext({...opts,service
  await page.reload();await row.waitFor();assert(!(await snapshot(page)).shown.includes('id-1'),'hidden state did not survive reload');
  // Real browser drag-and-drop from the note list, with same-page DataTransfer.
  await row.locator('.file').dragTo(page.locator('#map'),{targetPosition:{x:120,y:190}});await page.locator('#nodes .node[aria-label="Огород 1"]').waitFor();let shown=await snapshot(page);assert.deepEqual(shown.vault,start.vault);assert.equal(shown.shown.length,notes.length);assert(canon(shown.edges).includes(manual[0]));
+ // The reciprocal gesture removes only from the graph: drag a real SVG disc back onto the list.
+ const solo=page.locator('#nodes .node[aria-label="Тихий остров"] circle:not(.halo)'),disc=await solo.boundingBox(),files=await page.locator('#files').boundingBox();
+ await page.mouse.move(disc.x+disc.width/2,disc.y+disc.height/2);await page.mouse.down();await page.mouse.move(files.x+files.width/2,files.y+20,{steps:10});await page.mouse.up();assert(!(await snapshot(page)).shown.includes('solo'));assert.deepEqual((await snapshot(page)).vault,start.vault);
+ await page.locator('#files .br-graph-toggle[aria-label="Добавить на граф: Тихий остров"]').click();
  await toggle.click();await toggle.click();assert.equal((await snapshot(page)).shown.filter(id=>id==='id-1').length,1);assert.deepEqual(errors,[]);await ctx.close();
  const phone=await ctxFor({...devices['iPhone 13'],defaultBrowserType:undefined});const tab=await phone.newPage();await tab.goto(origin);await tab.locator('#nodes .node[aria-label="Тихий остров"]').waitFor();
  await tab.locator('#navFiles').tap();const pr=tab.locator('#files .br-graph-file-row').filter({has:tab.locator('.file',{hasText:/^Тихий остров$/})}),pt=pr.locator('.br-graph-toggle');await pt.tap();assert(!(await snapshot(tab)).shown.includes('solo'));if(!(await pt.isVisible()))await tab.locator('#navFiles').tap();await pt.tap();assert((await snapshot(tab)).shown.includes('solo'));assert.deepEqual((await snapshot(tab)).vault,start.vault);await phone.close();
