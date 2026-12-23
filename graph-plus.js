@@ -1,18 +1,19 @@
 /* Bedrock 2.2 graph controls and local visual board; no network access. */
 (function(root){
 'use strict';
-const defaults={spacing:1,physics:1,radius:1,palette:'neutral',pins:{}};
+const defaults={spacing:1,physics:1,radius:1,palette:'original',pins:{}};
 const storageName=()=>KEY+'.graph.v2';
 const boardKey=()=>KEY+'.canvas.v1';
 function read(key,fallback){try{const x=JSON.parse(localStorage.getItem(key));return x&&typeof x==='object'?x:fallback}catch{return fallback}}
 let settings={...defaults,pins:{}};
 const cap=(x,min,max)=>Math.max(min,Math.min(max,x));
 function safeSettings(x){
- // Before the neutral view, original was the implicit palette, including when a pin
- // or slider saved otherwise-default settings. Do not write during migration.
+ // Restore category colors as the standard view. 2.4.3's neutral default may
+ // have been saved along with unrelated graph settings; migrate it once only.
+ // Keep pins and all numeric preferences, and respect explicit palette choices after this release.
  const palettes=['neutral','original','purple','mono'];
- const palette=(!Number(x.styleVersion)&&x.palette==='original')||!palettes.includes(x.palette)?'neutral':x.palette;
- return {styleVersion:1,spacing:cap(Number(x.spacing)||1,.55,2),physics:cap(Number(x.physics)||0,0,2),radius:cap(Number(x.radius)||1,.6,1.8),palette,pins:Object.fromEntries(Object.entries(x.pins||{}).filter(([id,p])=>id.length<256&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<100000&&Math.abs(p.y)<100000).slice(0,2500))};
+ const palette=(Number(x.styleVersion||0)<2&&x.palette==='neutral')||!palettes.includes(x.palette)?'original':x.palette;
+ return {styleVersion:2,spacing:cap(Number(x.spacing)||1,.55,2),physics:cap(Number(x.physics)||0,0,2),radius:cap(Number(x.radius)||1,.6,1.8),palette,pins:Object.fromEntries(Object.entries(x.pins||{}).filter(([id,p])=>id.length<256&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<100000&&Math.abs(p.y)<100000).slice(0,2500))};
 }
 function writeSettings(){try{localStorage.setItem(storageName(),JSON.stringify(settings));return true}catch{toast('Не удалось сохранить настройки графа');return false}}
 function pin(id,p){settings.pins[id]={x:p.x,y:p.y};writeSettings()}

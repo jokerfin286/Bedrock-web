@@ -79,7 +79,15 @@ console.log('PASS geometry, overlap, hub hierarchy, deterministic layout, quiet 
 for(const title of ['Очень длинное название заметки: сохранение структуры справочной базы и истории изменений', '🟣'+'ДлинноеСлово'.repeat(30)]){
  const lines=gp.wrapLabel(title,150,s=>Array.from(s).length*7.15);A.equal(lines.join(''),title,'full title was truncated');A.ok(lines.length>1);
 }
-A.equal(gp.settings().palette,'neutral');const dot=gp.nodeColor('#ff0000');A.equal(dot,gp.nodeColor('#128801'),'new vault node fill varies by folder');
+A.equal(gp.settings().palette,'original');
+A.equal(gp.nodeColor('#ff0000'),'#ff0000');
+A.equal(gp.nodeColor('#128801'),'#128801');
+const saved={styleVersion:1,palette:'neutral',spacing:1.75,physics:0,radius:1.6,pins:{a:{x:42,y:-17}}};
+const migrated=gp.safeSettings(saved);
+A.equal(migrated.palette,'original');A.equal(migrated.styleVersion,2);
+A.deepEqual(migrated.pins,saved.pins);A.equal(migrated.spacing,saved.spacing);A.equal(migrated.physics,0);A.equal(migrated.radius,1.6);
+A.equal(gp.safeSettings({...saved,styleVersion:2}).palette,'neutral');
+for(const palette of ['original','purple','mono'])A.equal(gp.safeSettings({...saved,palette}).palette,palette);
 A.ok(!app.includes("n.label.slice(0,24)+'…'"),'old SVG label truncation still active');
 const css=fs.readFileSync(path.join(root,'graph-plus.css'),'utf8'),rgb=h=>h.match(/[a-f0-9]{2}/gi).map(v=>parseInt(v,16)),L=c=>c.map(x=>{x/=255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);
 const colors=[...css.matchAll(/(?:^|\n)(?:\:root\[data-theme=dark\]\s+)?#graphView\s*\{([^}]+)\}/g)].map(m=>Object.fromEntries([...m[1].matchAll(/--graph-(paper|line|node|label)\s*:\s*#([\da-f]{6})/gi)].map(b=>[b[1],rgb(b[2])]))).filter(t=>t.paper);
@@ -87,4 +95,4 @@ A.equal(colors.length,2,'missing light or dark graph theme');for(const t of colo
  for(const [key,c]of Object.entries(t))A.ok(Math.max(...c)-Math.min(...c)<=18,'default graph colour is saturated: '+key);
  const a=L(t.paper),b=L(t.label),ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05);A.ok(ratio>=4.5,'label contrast too low; '+ratio);console.log('label-to-paper contrast '+ratio.toFixed(2)+':1');
 }
-console.log('PASS full titles, neutral default, light/dark graph label contrast');
+console.log('PASS full titles, colored default, palette migration and light/dark graph label contrast');
